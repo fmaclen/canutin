@@ -44,6 +44,12 @@ views copy the list and view rules of `accountBalances`, `assetBalances`, and
 `securityBalances`. When a balance collection's rule changes, change its view's
 rule in the same migration flow.
 
+`securities` list and view rules authorize recipients through the `sharedSecurities`
+view, which holds one row per account share and security held in that account, through
+balances or trades. Don't walk `securityBalances` and `securityTransactions` from
+`securities` in one rule: PocketBase joins both, so every balance is multiplied by every
+trade of the same security. The view is locked because only the rule reads it.
+
 ## Available APIs
 
 All PocketBase APIs are available to authenticated clients with the appropriate scope:
