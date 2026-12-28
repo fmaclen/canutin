@@ -13,6 +13,7 @@ export enum Collections {
 	Superusers = "_superusers",
 	AccountBalances = "accountBalances",
 	AccountShares = "accountShares",
+	AccountTransactionCounts = "accountTransactionCounts",
 	Accounts = "accounts",
 	AssetBalances = "assetBalances",
 	AssetShares = "assetShares",
@@ -145,6 +146,13 @@ export type AccountSharesRecord = {
 	perspective: AccountSharesPerspectiveOptions
 	recipient: RecordIdString
 	recipientEmail: string
+}
+
+export type AccountTransactionCountsRecord = {
+	account?: RecordIdString
+	count?: number
+	id: string
+	owner: RecordIdString
 }
 
 export enum AccountsBalanceGroupOptions {
@@ -425,6 +433,7 @@ export type OtpsResponse<Texpand = unknown> = Required<OtpsRecord> & BaseSystemF
 export type SuperusersResponse<Texpand = unknown> = Required<SuperusersRecord> & AuthSystemFields<Texpand>
 export type AccountBalancesResponse<Texpand = unknown> = Required<AccountBalancesRecord> & BaseSystemFields<Texpand>
 export type AccountSharesResponse<Texpand = unknown> = Required<AccountSharesRecord> & BaseSystemFields<Texpand>
+export type AccountTransactionCountsResponse<Texpand = unknown> = Required<AccountTransactionCountsRecord> & BaseSystemFields<Texpand>
 export type AccountsResponse<Texpand = unknown> = Required<AccountsRecord> & BaseSystemFields<Texpand>
 export type AssetBalancesResponse<Texpand = unknown> = Required<AssetBalancesRecord> & BaseSystemFields<Texpand>
 export type AssetSharesResponse<Texpand = unknown> = Required<AssetSharesRecord> & BaseSystemFields<Texpand>
@@ -454,6 +463,7 @@ export type CollectionRecords = {
 	_superusers: SuperusersRecord
 	accountBalances: AccountBalancesRecord
 	accountShares: AccountSharesRecord
+	accountTransactionCounts: AccountTransactionCountsRecord
 	accounts: AccountsRecord
 	assetBalances: AssetBalancesRecord
 	assetShares: AssetSharesRecord
@@ -482,6 +492,7 @@ export type CollectionResponses = {
 	_superusers: SuperusersResponse
 	accountBalances: AccountBalancesResponse
 	accountShares: AccountSharesResponse
+	accountTransactionCounts: AccountTransactionCountsResponse
 	accounts: AccountsResponse
 	assetBalances: AssetBalancesResponse
 	assetShares: AssetSharesResponse

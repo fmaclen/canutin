@@ -91,6 +91,13 @@ test('accounts table reflects filters, transactions, and aggregate totals', asyn
 		asOf: new Date().toISOString(),
 		value: -400
 	});
+	await seedTransaction({
+		account: closedAccount.id,
+		owner: user.id,
+		date: new Date().toISOString(),
+		description: 'Final payment',
+		value: 400
+	});
 	await seedAccount({
 		name: 'Idle Checking',
 		balanceGroup: AccountsBalanceGroupOptions.CASH,
@@ -137,6 +144,7 @@ test('accounts table reflects filters, transactions, and aggregate totals', asyn
 	const closedRow = page.getByRole('row', { name: /Legacy Card/ });
 	await expect(closedRow).toContainText('-$400');
 	await expect(closedRow.getByText('Closed')).toBeVisible();
+	await expect(closedRow.locator('td').nth(5)).toHaveText('1');
 	await expect(aggregateRow).toContainText('-$400');
 
 	await page.getByRole('tab', { name: 'Open' }).click();

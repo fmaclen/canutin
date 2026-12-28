@@ -42,7 +42,8 @@ list and direct-record access when changing these rules.
 The `latestAccountBalances`, `latestAssetBalances`, and `latestSecurityBalances`
 views copy the list and view rules of `accountBalances`, `assetBalances`, and
 `securityBalances`. When a balance collection's rule changes, change its view's
-rule in the same migration flow.
+rule in the same migration flow. `accountTransactionCounts` does the same with the
+list and view rules of `transactions`, reading the owner from the account.
 
 ## Available APIs
 

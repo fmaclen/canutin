@@ -68,8 +68,8 @@ Query parameters:
 
 System fields present on every record of a regular collection: ` + "`id`" + ` (15-char identifier),
 ` + "`created`" + `, and ` + "`updated`" + ` (timestamps). They are read-only and are not repeated in the
-per-collection tables below. The ` + "`latest*Balances`" + ` views are the exception: their rows carry
-` + "`id`" + ` but no ` + "`created`" + ` or ` + "`updated`" + `, so sort them by ` + "`asOf`" + ` or ` + "`id`" + ` instead.
+per-collection tables below. View collections are the exception: their rows carry ` + "`id`" + ` but no
+` + "`created`" + ` or ` + "`updated`" + `, so sort them by ` + "`id`" + ` or, for the ` + "`latest*Balances`" + ` views, ` + "`asOf`" + `.
 
 Reading the rule strings below:
 
@@ -84,8 +84,11 @@ The read-only view collections ` + "`latestAccountBalances`" + `, ` + "`latestAs
 ` + "`latestSecurityBalances`" + ` hold one row per account, asset, or holding (account + security): its
 newest balance by ` + "`asOf`" + `, then ` + "`created`" + `, then ` + "`id`" + `. ` + "`latestSecurityBalances`" + ` returns
 ` + "`value`" + ` and ` + "`costBasis`" + ` already carried forward as described under behavioral constraints.
+The read-only view collection ` + "`accountTransactionCounts`" + ` holds one row per account, under the
+account's own id: ` + "`count`" + ` is how many transactions it has, excluded ones included, and ` + "`0`" + ` when it
+has none.
 Views support list and view requests only and emit no realtime events; subscribe to the base
-balance collection instead.
+collection instead.
 `
 
 const skillSafetySection = `## Safe reads vs. writes that need approval

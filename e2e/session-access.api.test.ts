@@ -129,6 +129,7 @@ test('anonymous and expired sessions cannot list or view unshared financial reco
 		['securityBalances', securityBalance.id],
 		['latestSecurityBalances', securityBalance.id],
 		['securityTransactions', trade.id],
+		['accountTransactionCounts', owned.id],
 		['transactionLabels', label.id],
 		['transactions', transaction.id]
 	] as const;
@@ -273,4 +274,80 @@ test('latest balance views show share recipients only the shared records and str
 	] as const) {
 		expect(await stranger.collection(collection).getFullList(), collection).toEqual([]);
 	}
+});
+
+test('transaction counts follow the account share and disappear once it is revoked', async () => {
+	const edith = await seedUser('edith');
+	const fabian = await seedUser('fabian');
+	const gustav = await seedUser('gustav');
+	const date = '2026-02-01 00:00:00.000Z';
+	const sharedAccount = await seedAccount({
+		name: 'Shared checking',
+		owner: edith.id,
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Checking'
+	});
+	const privateAccount = await seedAccount({
+		name: 'Private checking',
+		owner: edith.id,
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Checking'
+	});
+	const emptyAccount = await seedAccount({
+		name: 'Empty checking',
+		owner: edith.id,
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Checking'
+	});
+	const share = await seedAccountShare({
+		account: sharedAccount.id,
+		recipient: fabian.id,
+		recipientEmail: fabian.email,
+		grantedBy: edith.id,
+		accessRole: 'VIEWER',
+		perspective: 'NORMAL',
+		includeInNetWorth: true
+	});
+
+	// Two transactions on the shared account, one of them excluded, and one on the private account.
+	for (const [account, excluded] of [
+		[sharedAccount.id, ''],
+		[sharedAccount.id, date],
+		[privateAccount.id, '']
+	]) {
+		await seedTransaction({
+			account,
+			owner: edith.id,
+			date,
+			description: 'Payment',
+			value: -10,
+			excluded
+		});
+	}
+
+	const owner = await getUserPB(edith.email);
+	const ownerCounts = await owner.collection('accountTransactionCounts').getFullList();
+	expect(new Map(ownerCounts.map(({ id, count }) => [id, count]))).toEqual(
+		new Map([
+			[sharedAccount.id, 2],
+			[privateAccount.id, 1],
+			[emptyAccount.id, 0]
+		])
+	);
+
+	const recipient = await getUserPB(fabian.email);
+	const recipientCounts = await recipient.collection('accountTransactionCounts').getFullList();
+	expect(recipientCounts.map(({ id, count }) => [id, count])).toEqual([[sharedAccount.id, 2]]);
+	await expect(
+		recipient.collection('accountTransactionCounts').getOne(privateAccount.id)
+	).rejects.toMatchObject({ status: 404 });
+
+	const stranger = await getUserPB(gustav.email);
+	expect(await stranger.collection('accountTransactionCounts').getFullList()).toEqual([]);
+
+	await owner.collection('accountShares').delete(share.id);
+	expect(await recipient.collection('accountTransactionCounts').getFullList()).toEqual([]);
+	await expect(
+		recipient.collection('accountTransactionCounts').getOne(sharedAccount.id)
+	).rejects.toMatchObject({ status: 404 });
 });
