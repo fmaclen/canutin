@@ -63,6 +63,9 @@ Every realtime store must satisfy all seven. `src/lib/securities.svelte.ts` is t
 5. **Whole-cache replace, never event-payload patching.** A refresh replaces the entire cache from the
    fresh snapshot. Never upsert, merge, or read `e.record` into state. Deletes and cascades are handled
    for free — the removed rows are simply absent from the next snapshot.
+   One exception: a store's first load may commit the newest rows before the full snapshot replaces
+   them (`exchange-rates.svelte.ts`), as long as it reports anything the missing rows could change as
+   unknown until then.
 6. **Complete dispose.** `dispose()` must: call `sync.cancel()` (cancels the pending run, supersedes
    any in-flight refresh, clears the flag), unregister _both_ the teardown callback and the sync, and
    unsubscribe the specific collection topics (never `realtime.unsubscribe()`).
