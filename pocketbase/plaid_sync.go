@@ -66,7 +66,7 @@ func writePlaidCashTransaction(app core.App, collection *core.Collection, sessio
 	}
 
 	existing, findErr := app.FindFirstRecordByFilter("transactions",
-		"account = {:account} && externalId = {:externalId} && owner = {:owner}",
+		"account = {:account} && externalId = {:externalId} && externalId != '' && owner = {:owner}",
 		map[string]any{"account": account.Id, "externalId": transaction.TransactionID, "owner": ownerID},
 	)
 	if findErr == nil && !modified {
@@ -346,7 +346,7 @@ func syncConnection(app core.App, connection *core.Record) (plaidSyncSummary, er
 			continue
 		}
 		records, err := app.FindRecordsByFilter("transactions",
-			"externalId = {:externalId} && owner = {:owner}", "", 0, 0,
+			"externalId = {:externalId} && externalId != '' && owner = {:owner}", "", 0, 0,
 			map[string]any{"externalId": transaction.TransactionID, "owner": ownerID},
 		)
 		if err != nil {
@@ -799,7 +799,7 @@ func syncConnection(app core.App, connection *core.Record) (plaidSyncSummary, er
 				}
 
 				_, findErr := app.FindFirstRecordByFilter("securityTransactions",
-					"account = {:account} && externalId = {:externalId} && security = {:security} && owner = {:owner}",
+					"account = {:account} && externalId = {:externalId} && externalId != '' && security = {:security} && owner = {:owner}",
 					map[string]any{
 						"account":    account.Id,
 						"externalId": transaction.InvestmentTransactionID,

@@ -115,29 +115,65 @@ test('a sync that needs re-authentication is flagged and cleared by reconnecting
 	await expect(page.getByRole('row', { name: 'Fake Gym' })).toBeVisible();
 });
 
-test('re-syncing adds no duplicates and unlinking leaves the account fully manual', async ({
+test('re-syncing applies only what the bank changed and unlinking leaves the account fully manual', async ({
 	page
 }) => {
 	const user = await seedUser('clementine');
 	const publicToken = `public-token-${user.id}`;
-	await setPlaidItem({
+	const today = formatDateForInput(new Date());
+	const coffee = {
+		account_id: 'fake-checking',
+		transaction_id: 'fake-transaction-coffee',
+		date: today,
+		name: 'Fake Coffee Roasters',
+		amount: 4.5
+	};
+	const bank = {
 		publicToken,
-		accounts: [checkingAccount],
+		accounts: [
+			checkingAccount,
+			{
+				account_id: 'fake-brokerage',
+				name: 'Fake Brokerage',
+				mask: '8765',
+				type: 'investment',
+				subtype: 'brokerage',
+				balances: { current: 500, iso_currency_code: 'USD' }
+			}
+		],
 		transactionPages: [
 			{
 				added: [
-					{
-						account_id: 'fake-checking',
-						transaction_id: 'fake-transaction-coffee',
-						date: formatDateForInput(new Date()),
-						name: 'Coffee',
-						original_description: 'Fake Coffee Roasters',
-						amount: 4.5
-					}
+					coffee,
+					{ ...coffee, transaction_id: 'fake-transaction-books', name: 'Fake Bookshop', amount: 20 }
 				]
 			}
+		],
+		securities: [
+			{
+				security_id: 'fake-security',
+				name: 'Fake Index Fund',
+				ticker_symbol: 'FAKE',
+				type: 'etf',
+				iso_currency_code: 'USD'
+			}
+		],
+		investmentTransactions: [
+			{
+				account_id: 'fake-brokerage',
+				security_id: 'fake-security',
+				investment_transaction_id: 'fake-trade',
+				date: today,
+				type: 'buy',
+				subtype: 'buy',
+				name: 'Fake index purchase',
+				quantity: 2,
+				price: 50,
+				amount: 100
+			}
 		]
-	});
+	};
+	await setPlaidItem(bank);
 	await stubPlaidWidget(page, { publicToken, institutionName: 'Fake Bank', outcome: 'success' });
 
 	await page.goto('/');
@@ -153,6 +189,7 @@ test('re-syncing adds no duplicates and unlinking leaves the account fully manua
 
 	await goToPageViaSidebar(page, 'Transactions');
 	await expect(page.getByRole('row', { name: 'Fake Coffee Roasters' })).toHaveCount(1);
+	await expect(page.getByRole('row', { name: 'Fake Bookshop' })).toHaveCount(1);
 
 	await goToPageViaSidebar(page, 'Accounts');
 	await openPageActions(page);
@@ -160,7 +197,8 @@ test('re-syncing adds no duplicates and unlinking leaves the account fully manua
 	const connectionRow = page.getByRole('row', { name: 'Fake Bank' });
 	await expect(connectionRow).toContainText('Connected');
 
-	// The bank has no page left after the first sync, so a second one must find nothing to create.
+	// The bank has no page left after the first sync and always reports the same trade, so a second
+	// one must find nothing to create.
 	await connectionRow.getByRole('button', { name: 'Sync' }).click();
 	await expect(page.getByText('Sync complete: 0 created')).toBeVisible();
 
@@ -176,12 +214,27 @@ test('re-syncing adds no duplicates and unlinking leaves the account fully manua
 	await page.getByRole('link', { name: 'Manage connection' }).click();
 	await expect(page).toHaveURL('/settings/connections');
 
+	// The bank then corrects one transaction, withdraws another, and reports a new one.
+	await setPlaidItem({
+		...bank,
+		transactionPages: [
+			...bank.transactionPages,
+			{
+				added: [{ ...coffee, transaction_id: 'fake-transaction-bakery', name: 'Fake Bakery' }],
+				modified: [{ ...coffee, name: 'Fake Coffee Bar' }],
+				removed: [{ account_id: 'fake-checking', transaction_id: 'fake-transaction-books' }]
+			}
+		]
+	});
+	await connectionRow.getByRole('button', { name: 'Sync' }).click();
+	await expect(page.getByText('Sync complete: 1 created')).toBeVisible();
+
 	await connectionRow.getByRole('button', { name: 'Unlink' }).click();
 	const unlinkDialog = page.getByRole('alertdialog');
 	await expect(unlinkDialog.getByText('Unlink Fake Bank?')).toBeVisible();
 
 	await unlinkDialog.getByRole('button', { name: 'Unlink' }).click();
-	await expect(page.getByText('Connection removed from 1 account')).toBeVisible();
+	await expect(page.getByText('Connection removed from 2 accounts')).toBeVisible();
 	await expect(page.getByText('No banks connected yet')).toBeVisible();
 
 	await goToPageViaSidebar(page, 'Accounts');
@@ -194,5 +247,8 @@ test('re-syncing adds no duplicates and unlinking leaves the account fully manua
 	await expect(page.getByLabel('Category')).toBeEnabled();
 
 	await goToPageViaSidebar(page, 'Transactions');
-	await expect(page.getByRole('row', { name: 'Fake Coffee Roasters' })).toHaveCount(1);
+	await expect(page.getByRole('row', { name: 'Fake Coffee Bar' })).toHaveCount(1);
+	await expect(page.getByRole('row', { name: 'Fake Bakery' })).toHaveCount(1);
+	await expect(page.getByRole('row', { name: 'Fake Coffee Roasters' })).toHaveCount(0);
+	await expect(page.getByRole('row', { name: 'Fake Bookshop' })).toHaveCount(0);
 });
