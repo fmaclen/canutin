@@ -32,9 +32,25 @@ Handled by semantic-release via the release workflow. Conventional commits drive
 
 - `feat:` → minor
 - `fix:` → patch
-- `feat!:` / `BREAKING CHANGE:` → major
+- `BREAKING CHANGE:` footer → major
+
+The footer is what counts: the commit parser cannot read `feat!:`, so that title without a footer releases nothing. Check the footer is still in the squash message before merging.
 
 See [commits and PRs](../commits-and-prs/SKILL.md#type-prefix-decides-whether-the-change-deploys) for the supported types.
+
+| Branch   | GitHub release             | Image tags                  |
+| -------- | -------------------------- | --------------------------- |
+| `master` | Stable, `X.Y.Z`            | `:X.Y.Z` and `:latest`      |
+| `next`   | Prerelease, `X.Y.Z-next.N` | `:X.Y.Z-next.N` and `:next` |
+
+### Prereleases of the next major
+
+`next` exists only while a major version is in progress. Leave it unprotected: the workflow pushes its release commit there with the default token.
+
+1. **Open.** Create `next` from the current `master`. Its first run ends with "no new version is released".
+2. **Start the major.** Merge the breaking PR into `next` before any other `feat:` or `fix:`; a fix that lands first is published as a prerelease of the current major. Done when `X.0.0-next.1` is a GitHub prerelease and `:latest` still has the digest of the last stable version.
+3. **Keep stable separate.** Stable fixes go to `master` and release as usual. Bring them over by merging `master` into `next` with a merge commit, keeping `next`'s `version` when `package.json` conflicts.
+4. **Promote.** Merge `master` into `next` one last time, then open a PR from `next` to `master`. A merge commit carries the footers across; a squash needs `BREAKING CHANGE:` in its message. Done when `X.0.0` is the latest release, then delete `next`.
 
 ## Updates
 
