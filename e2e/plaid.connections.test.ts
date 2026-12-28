@@ -115,10 +115,92 @@ test('a sync that needs re-authentication is flagged and cleared by reconnecting
 	await expect(page.getByRole('row', { name: 'Fake Gym' })).toBeVisible();
 });
 
-test('re-syncing applies only what the bank changed and unlinking leaves the account fully manual', async ({
+test('re-syncing adds no duplicates and unlinking leaves the account fully manual', async ({
 	page
 }) => {
 	const user = await seedUser('clementine');
+	const publicToken = `public-token-${user.id}`;
+	await setPlaidItem({
+		publicToken,
+		accounts: [checkingAccount],
+		transactionPages: [
+			{
+				added: [
+					{
+						account_id: 'fake-checking',
+						transaction_id: 'fake-transaction-coffee',
+						date: formatDateForInput(new Date()),
+						name: 'Coffee',
+						original_description: 'Fake Coffee Roasters',
+						amount: 4.5
+					}
+				]
+			}
+		]
+	});
+	await stubPlaidWidget(page, { publicToken, institutionName: 'Fake Bank', outcome: 'success' });
+
+	await page.goto('/');
+	await signIn(page, user.email);
+	await goToPageViaSidebar(page, 'Accounts');
+	await openPageActions(page);
+	await page.getByRole('link', { name: 'Add account' }).click();
+	await page.getByRole('link', { name: 'Link account' }).click();
+	await expect(page.getByText('Match accounts')).toBeVisible();
+
+	await page.getByRole('button', { name: 'Confirm' }).click();
+	await expect(page.getByText('Accounts linked', { exact: true })).toBeVisible();
+
+	await goToPageViaSidebar(page, 'Transactions');
+	await expect(page.getByRole('row', { name: 'Fake Coffee Roasters' })).toHaveCount(1);
+
+	await goToPageViaSidebar(page, 'Accounts');
+	await openPageActions(page);
+	await page.getByRole('link', { name: 'Linked institutions' }).click();
+	const connectionRow = page.getByRole('row', { name: 'Fake Bank' });
+	await expect(connectionRow).toContainText('Connected');
+
+	// The bank has no page left after the first sync, so a second one must find nothing to create.
+	await connectionRow.getByRole('button', { name: 'Sync' }).click();
+	await expect(page.getByText('Sync complete: 0 created')).toBeVisible();
+
+	await goToPageViaSidebar(page, 'Transactions');
+	await expect(page.getByRole('row', { name: 'Fake Coffee Roasters' })).toHaveCount(1);
+
+	await goToRecordDetail(page, 'Accounts', 'Everyday Checking');
+	await goToEditTab(page);
+	await expect(page.getByText('Connection', { exact: true })).toBeVisible();
+	await expect(page.getByLabel('Institution')).toBeDisabled();
+	await expect(page.getByLabel('Category')).toBeDisabled();
+
+	await page.getByRole('link', { name: 'Manage connection' }).click();
+	await expect(page).toHaveURL('/settings/connections');
+
+	await connectionRow.getByRole('button', { name: 'Unlink' }).click();
+	const unlinkDialog = page.getByRole('alertdialog');
+	await expect(unlinkDialog.getByText('Unlink Fake Bank?')).toBeVisible();
+
+	await unlinkDialog.getByRole('button', { name: 'Unlink' }).click();
+	await expect(page.getByText('Connection removed from 1 account')).toBeVisible();
+	await expect(page.getByText('No banks connected yet')).toBeVisible();
+
+	await goToPageViaSidebar(page, 'Accounts');
+	await expect(page.getByRole('row', { name: 'Everyday Checking' })).not.toContainText('Linked');
+
+	await goToRecordDetail(page, 'Accounts', 'Everyday Checking');
+	await goToEditTab(page);
+	await expect(page.getByText('Connection', { exact: true })).not.toBeVisible();
+	await expect(page.getByLabel('Institution')).toBeEnabled();
+	await expect(page.getByLabel('Category')).toBeEnabled();
+
+	await goToPageViaSidebar(page, 'Transactions');
+	await expect(page.getByRole('row', { name: 'Fake Coffee Roasters' })).toHaveCount(1);
+});
+
+test('a later sync applies the changes the bank made without duplicating trades', async ({
+	page
+}) => {
+	const user = await seedUser('philippa');
 	const publicToken = `public-token-${user.id}`;
 	const today = formatDateForInput(new Date());
 	const coffee = {
@@ -184,37 +266,13 @@ test('re-syncing applies only what the bank changed and unlinking leaves the acc
 	await page.getByRole('link', { name: 'Link account' }).click();
 	await expect(page.getByText('Match accounts')).toBeVisible();
 
+	// The first sync keeps running after the accounts are linked, and must not see the later changes.
+	const firstSync = page.waitForResponse((response) => response.url().endsWith('/sync'));
 	await page.getByRole('button', { name: 'Confirm' }).click();
 	await expect(page.getByText('Accounts linked', { exact: true })).toBeVisible();
+	expect((await firstSync).ok()).toBe(true);
 
-	await goToPageViaSidebar(page, 'Transactions');
-	await expect(page.getByRole('row', { name: 'Fake Coffee Roasters' })).toHaveCount(1);
-	await expect(page.getByRole('row', { name: 'Fake Bookshop' })).toHaveCount(1);
-
-	await goToPageViaSidebar(page, 'Accounts');
-	await openPageActions(page);
-	await page.getByRole('link', { name: 'Linked institutions' }).click();
-	const connectionRow = page.getByRole('row', { name: 'Fake Bank' });
-	await expect(connectionRow).toContainText('Connected');
-
-	// The bank has no page left after the first sync and always reports the same trade, so a second
-	// one must find nothing to create.
-	await connectionRow.getByRole('button', { name: 'Sync' }).click();
-	await expect(page.getByText('Sync complete: 0 created')).toBeVisible();
-
-	await goToPageViaSidebar(page, 'Transactions');
-	await expect(page.getByRole('row', { name: 'Fake Coffee Roasters' })).toHaveCount(1);
-
-	await goToRecordDetail(page, 'Accounts', 'Everyday Checking');
-	await goToEditTab(page);
-	await expect(page.getByText('Connection', { exact: true })).toBeVisible();
-	await expect(page.getByLabel('Institution')).toBeDisabled();
-	await expect(page.getByLabel('Category')).toBeDisabled();
-
-	await page.getByRole('link', { name: 'Manage connection' }).click();
-	await expect(page).toHaveURL('/settings/connections');
-
-	// The bank then corrects one transaction, withdraws another, and reports a new one.
+	// The bank corrects one transaction, withdraws another, reports a new one, and repeats the trade.
 	await setPlaidItem({
 		...bank,
 		transactionPages: [
@@ -226,25 +284,15 @@ test('re-syncing applies only what the bank changed and unlinking leaves the acc
 			}
 		]
 	});
-	await connectionRow.getByRole('button', { name: 'Sync' }).click();
-	await expect(page.getByText('Sync complete: 1 created')).toBeVisible();
-
-	await connectionRow.getByRole('button', { name: 'Unlink' }).click();
-	const unlinkDialog = page.getByRole('alertdialog');
-	await expect(unlinkDialog.getByText('Unlink Fake Bank?')).toBeVisible();
-
-	await unlinkDialog.getByRole('button', { name: 'Unlink' }).click();
-	await expect(page.getByText('Connection removed from 2 accounts')).toBeVisible();
-	await expect(page.getByText('No banks connected yet')).toBeVisible();
-
 	await goToPageViaSidebar(page, 'Accounts');
-	await expect(page.getByRole('row', { name: 'Everyday Checking' })).not.toContainText('Linked');
-
-	await goToRecordDetail(page, 'Accounts', 'Everyday Checking');
-	await goToEditTab(page);
-	await expect(page.getByText('Connection', { exact: true })).not.toBeVisible();
-	await expect(page.getByLabel('Institution')).toBeEnabled();
-	await expect(page.getByLabel('Category')).toBeEnabled();
+	await openPageActions(page);
+	await page.getByRole('link', { name: 'Linked institutions' }).click();
+	// Rows on the accounts page also mention the bank, but only its connection row starts with it.
+	await page
+		.getByRole('row', { name: /^Fake Bank/ })
+		.getByRole('button', { name: 'Sync' })
+		.click();
+	await expect(page.getByText('Sync complete: 1 created')).toBeVisible();
 
 	await goToPageViaSidebar(page, 'Transactions');
 	await expect(page.getByRole('row', { name: 'Fake Coffee Bar' })).toHaveCount(1);
