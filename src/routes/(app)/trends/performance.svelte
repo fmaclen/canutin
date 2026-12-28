@@ -27,7 +27,6 @@
 	let {
 		isLoading,
 		prepared,
-		fullHistoryPrepared,
 		rawAccounts,
 		rawAssets,
 		rawFullHistoryAccountBalances,
@@ -36,7 +35,6 @@
 	}: {
 		isLoading: boolean;
 		prepared: PreparedTrendMaps;
-		fullHistoryPrepared: PreparedTrendMaps;
 		rawAccounts: AccountsResponse[];
 		rawAssets: AssetsResponse[];
 		rawFullHistoryAccountBalances: AccountBalancesResponse[];
@@ -272,7 +270,7 @@
 		];
 		const uniqueAscendingTimes = Array.from(new Set(allTimes)).sort((a, b) => a - b);
 		const totalsAll = computeTotals(
-			fullHistoryPrepared,
+			prepared,
 			uniqueAscendingTimes.map((timestamp) => new Date(timestamp))
 		);
 		const baseline = freshTotals();
@@ -293,7 +291,7 @@
 			if (Object.values(baselineFilled).every(Boolean)) break;
 		}
 
-		const fullHistoryCurrent = computeTotals(fullHistoryPrepared, [now])[0];
+		const fullHistoryCurrent = computeTotals(prepared, [now])[0];
 		const fullHistoryEarliest = findEarliestBalanceDate(
 			rawFullHistoryAccountBalances,
 			rawFullHistorySecurityBalances,
