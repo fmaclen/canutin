@@ -193,53 +193,38 @@ func ensureRatesForEntity(app core.App, entity rateEntity) error {
 		return nil
 	}
 
-	today := time.Now().UTC().Format("2006-01-02")
-	dates := map[string]struct{}{
-		today: {},
-	}
-
-	type childSource struct {
-		collection string
-		linkField  string
-		dateField  string
-	}
-	var childSources []childSource
+	var childDates string
 	switch entity.collection {
 	case "accounts":
-		childSources = []childSource{
-			{"transactions", "account", "date"},
-			{"accountBalances", "account", "asOf"},
-		}
+		childDates = `
+			SELECT [[date]] AS [[at]] FROM {{transactions}} WHERE [[account]] = {:id}
+			UNION ALL SELECT [[asOf]] FROM {{accountBalances}} WHERE [[account]] = {:id}`
 	case "assets":
-		childSources = []childSource{
-			{"assetBalances", "asset", "asOf"},
-		}
+		childDates = `SELECT [[asOf]] AS [[at]] FROM {{assetBalances}} WHERE [[asset]] = {:id}`
 	case "securities":
-		childSources = []childSource{
-			{"securityBalances", "security", "asOf"},
-			{"securityTransactions", "security", "date"},
-		}
+		childDates = `
+			SELECT [[asOf]] AS [[at]] FROM {{securityBalances}} WHERE [[security]] = {:id}
+			UNION ALL SELECT [[date]] FROM {{securityTransactions}} WHERE [[security]] = {:id}`
 	}
 
-	for _, src := range childSources {
-		records, err := app.FindRecordsByFilter(src.collection, src.linkField+" = {:id}", "", 0, 0, map[string]any{"id": entity.id})
-		if err != nil {
-			return fmt.Errorf("fetch %s: %w", src.collection, err)
-		}
-		for _, rec := range records {
-			when := rec.GetDateTime(src.dateField)
-			if when.IsZero() {
-				continue
-			}
-			date := when.Time().UTC().Format("2006-01-02")
-			if date > today {
-				continue
-			}
-			dates[date] = struct{}{}
-		}
+	// PocketBase stores dates as UTC "YYYY-MM-DD HH:MM:SS.mmmZ" text and an unset date as '', so the
+	// first ten characters are the UTC day. Only global rates (owner = '') count as already stored.
+	var missingDates []string
+	if err := app.DB().NewQuery(`
+		SELECT {:today}
+		UNION SELECT substr([[at]], 1, 10) FROM (` + childDates + `)
+			WHERE [[at]] != '' AND substr([[at]], 1, 10) <= {:today}
+		EXCEPT SELECT substr([[date]], 1, 10) FROM {{exchangeRates}}
+			WHERE [[owner]] = '' AND [[currency]] = {:currency}
+	`).Bind(map[string]any{
+		"id":       entity.id,
+		"today":    time.Now().UTC().Format("2006-01-02"),
+		"currency": currency,
+	}).Column(&missingDates); err != nil {
+		return fmt.Errorf("find dates without a rate: %w", err)
 	}
 
-	for date := range dates {
+	for _, date := range missingDates {
 		if err := ensureRate(app, currency, date, false); err != nil {
 			logEvent("rates", fmt.Sprintf("skipped %s rate for %s", currency, date), err)
 		}
