@@ -13,6 +13,7 @@ services:
       PLAID_CLIENT_ID: ${PLAID_CLIENT_ID:-}
       PLAID_SECRET: ${PLAID_SECRET:-}
       PLAID_ENV: ${PLAID_ENV:-}
+      TELEMETRY_DISABLED: ${TELEMETRY_DISABLED:-}
     restart: unless-stopped
 
 volumes:

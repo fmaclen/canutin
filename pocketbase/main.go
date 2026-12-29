@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"mime"
 	"os"
 	"os/signal"
 	"path"
@@ -94,28 +95,36 @@ func main() {
 		registerDemo(e.App)
 		registerRates(e.App)
 		registerPlaid(e.App)
+		registerTelemetry(e.App)
 
 		e.Router.GET("/api/canutin/config", func(re *core.RequestEvent) error {
-			superusers, err := e.App.FindAllRecords("_superusers")
+			ready, err := setupReady(e.App)
 			if err != nil {
-				return fmt.Errorf("check administrator setup: %w", err)
-			}
-			setupReady := false
-			for _, su := range superusers {
-				email := su.Email()
-				if email != "" && email != "__pbinstaller@example.com" {
-					setupReady = true
-					break
-				}
+				return err
 			}
 			re.Response.Header().Set("Cache-Control", "no-store")
 			return re.JSON(200, map[string]any{
-				"setupReady":         setupReady,
+				"setupReady":         ready,
 				"demoEnabled":        demoEnabled(),
 				"plausibleDomain":    os.Getenv("PUBLIC_PLAUSIBLE_DOMAIN"),
 				"plausibleScriptUrl": os.Getenv("PUBLIC_PLAUSIBLE_SCRIPT_URL"),
 			})
 		})
+
+		// Frontends from two-service deployments, and tabs left open across the upgrade, still poll
+		// this path on the old API host.
+		e.Router.GET("/api/setup-status", func(re *core.RequestEvent) error {
+			ready, err := setupReady(e.App)
+			if err != nil {
+				return err
+			}
+			return re.JSON(200, map[string]bool{"ready": ready})
+		})
+
+		// The runtime image has no system MIME table, and Go does not know this type on its own.
+		if err := mime.AddExtensionType(".webmanifest", "application/manifest+json"); err != nil {
+			return fmt.Errorf("register web manifest type: %w", err)
+		}
 
 		// Only app routes fall back to index.html. Missing API endpoints and assets
 		// must retain their 404s instead of returning a successful HTML response.
@@ -426,6 +435,20 @@ func main() {
 	if err := app.Start(); err != nil {
 		log.Fatalf("[server] failed to start: %v", err)
 	}
+}
+
+// setupReady reports whether a real superuser exists, ignoring PocketBase's installer placeholder.
+func setupReady(app core.App) (bool, error) {
+	superusers, err := app.FindAllRecords("_superusers")
+	if err != nil {
+		return false, fmt.Errorf("check administrator setup: %w", err)
+	}
+	for _, su := range superusers {
+		if email := su.Email(); email != "" && email != "__pbinstaller@example.com" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func validateOwnerImmutableUserUpdate(e *core.RecordRequestEvent) error {

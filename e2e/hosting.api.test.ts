@@ -12,12 +12,19 @@ test('PocketBase keeps API, admin and asset paths separate from the app fallback
 		plausibleScriptUrl: expect.any(String)
 	});
 
+	// Clients built before the frontend moved here still ask this endpoint whether setup is done.
+	const setupStatus = await fetch(`${PB_URL}/api/setup-status`);
+	expect(await setupStatus.json()).toEqual({ ready: true });
+
 	const app = await fetch(PB_URL);
 	const immutablePath = (await app.text()).match(/href="([^"]*\/_app\/immutable\/[^"]+)"/)?.[1];
 	if (!immutablePath) throw new Error('Built app has no immutable asset');
 	const asset = await fetch(new URL(immutablePath, PB_URL));
 	expect(asset.status).toBe(200);
 	expect(asset.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+
+	const manifest = await fetch(`${PB_URL}/manifest.webmanifest`);
+	expect(manifest.headers.get('content-type')).toContain('application/manifest+json');
 
 	const adminRedirect = await fetch(`${PB_URL}/_`, { redirect: 'manual' });
 	expect(adminRedirect.status).toBe(307);

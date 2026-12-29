@@ -26,7 +26,7 @@
 	const auth = setAuthContext(pb.authedClient);
 	setDemoContext(
 		auth,
-		untrack(() => data.config.demoEnabled)
+		untrack(() => data.config?.demoEnabled ?? false)
 	);
 
 	pb.onAuthInvalidated = () => auth.invalidateSession();
@@ -41,7 +41,7 @@
 <svelte:head>
 	<link rel="icon" href={favicon} />
 	<title>Canutin</title>
-	{#if data.config.plausibleDomain && data.config.plausibleScriptUrl}
+	{#if data.config?.plausibleDomain && data.config.plausibleScriptUrl}
 		<script
 			async
 			data-domain={data.config.plausibleDomain}
@@ -53,7 +53,7 @@
 <ModeWatcher disableHeadScriptInjection />
 <Sonner />
 
-{#if data.config.setupReady}
+{#if data.config?.setupReady}
 	<div class="bg-muted">
 		{#key interfacePreferences.locale}
 			<AuthGuard>
@@ -62,5 +62,5 @@
 		{/key}
 	</div>
 {:else}
-	<SetupSplash />
+	<SetupSplash hasFailed={data.config === null} />
 {/if}

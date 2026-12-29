@@ -31,6 +31,7 @@ services:
       PLAID_CLIENT_ID: ${PLAID_CLIENT_ID:-}
       PLAID_SECRET: ${PLAID_SECRET:-}
       PLAID_ENV: ${PLAID_ENV:-}
+      TELEMETRY_DISABLED: ${TELEMETRY_DISABLED:-}
       PUBLIC_PLAUSIBLE_DOMAIN: ${PUBLIC_PLAUSIBLE_DOMAIN:-}
       PUBLIC_PLAUSIBLE_SCRIPT_URL: ${PUBLIC_PLAUSIBLE_SCRIPT_URL:-}
     volumes:
@@ -69,15 +70,17 @@ Point your reverse proxy at port `42070` and serve the whole application from on
 
 ### Migrating an existing two-service deployment
 
-This change requires a breaking release and a coordinated cutover for existing hosts. Pause automatic updates or pin the current image until the proxy and Compose changes are ready.
+Version 3 runs one container instead of two. The new image has no Node server, so an existing `docker-compose.yml` that still starts `node build/index.js` leaves the app offline, with the `sveltekit` container restarting over and over, until you change it. Your data is not affected. If you update automatically, pause that or pin your current version before version 3 is published to the tag you follow.
 
-Back up your `canutin-data` volume before updating. Keep the existing Compose project name and the `canutin-data:/app/pocketbase/pb_data` mount so the new container uses the same database.
+1. **Back up** the `canutin-data` volume, and note the version you are running in case you need to go back.
+2. **Protect the admin UI on every address.** PocketBase now answers on the app's domain too, so its admin UI becomes reachable there. If you restrict it today, with Cloudflare Access or proxy rules, apply the same rules to the app's domain before switching, and keep them on the old backend domain. Cover `/_`, `/_/*`, and `/api/collections/_superusers/*`, which is where administrators sign in. Don't put a login page in front of the rest of `/api/`, or the app stops working.
+3. **Replace both services** with the single `pocketbase` service above. Keep the Compose project name and the `canutin-data:/app/pocketbase/pb_data` volume so the same database is used.
+4. **Move the settings.** `PUBLIC_PLAUSIBLE_*` and `PUBLIC_DEMO_ENABLED`, if you set it, now belong on `pocketbase`. Leave `PLAID_*` and `TELEMETRY_DISABLED` where they are. Remove `PUBLIC_PB_URL`, `ORIGIN`, `HOST`, and `PORT`.
+5. **Point the app's domain at port `42070`.** To keep the old port, map `42069:42070` instead. Keeping the address people already use keeps them signed in, because browsers store the session per address.
+6. **Keep the old backend domain** pointing at port `42070` while import scripts or AI agents still use it. Both addresses serve the same API.
+7. Run `docker compose pull`, then `docker compose up -d --remove-orphans` to remove the old `sveltekit` container.
 
-Replace the old Compose services with the single `pocketbase` service above. Move any `PUBLIC_DEMO_ENABLED` and `PUBLIC_PLAUSIBLE_*` settings onto that service. Remove `PUBLIC_PB_URL`, `ORIGIN`, and the frontend `PORT` setting. Point the app domain's reverse proxy at PocketBase on port `42070`, replacing its old `42069` upstream. External import clients should use the app domain too.
-
-Before cutover, copy any Cloudflare Access policies or reverse-proxy restrictions protecting the old backend's admin paths to the app origin. Cover both `/_` and `/_/` and retain any API restrictions the deployment uses. Verify those protections before directing the app domain to PocketBase.
-
-Run `docker compose pull` followed by `docker compose up -d --remove-orphans` to recreate PocketBase and remove the old `sveltekit` container. Keep the data volume. If port `42069` must remain the public host port, use `42069:42070` in the port mapping and keep that proxy upstream port.
+To go back, restore the previous `docker-compose.yml` and proxy rules with the image pinned to the version you noted, and restore the volume backup if the newer version had already updated the database.
 
 ### Updating
 
@@ -123,11 +126,22 @@ PUBLIC_PLAUSIBLE_DOMAIN=canutin.example.com
 PUBLIC_PLAUSIBLE_SCRIPT_URL=https://plausible.example.com/js/script.js
 ```
 
+### Usage stats
+
+Once a day, the server sends one anonymous ping with coarse counts and feature flags, never personal or financial data, so we can see how Canutin is used. To turn it off for the whole server, add this to the same `.env` file:
+
+```dotenv
+TELEMETRY_DISABLED=true
+```
+
+See [exactly what's sent](docs/telemetry.md).
+
 ## Documentation
 
 - [Migrating from Canutin v1](docs/migrating-from-v1.md)
 - [Syncing banks with Plaid](docs/plaid.md)
 - [Using AI agents with Canutin](docs/ai-agents.md)
+- [Anonymous usage stats](docs/telemetry.md)
 
 ## Development
 
