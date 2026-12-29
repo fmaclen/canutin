@@ -89,10 +89,11 @@ stale and retries on its own backoff (first at ~1s, doubling, capped at 30s, pau
 hidden). The registry's triggers only make convergence _faster_; none of them is load-bearing for
 correctness.
 
-- **`canutin/subscribed` → [recheck](#recheck) the stores watching a topic the server was not sending
-  before.** It lists every topic of the connection and arrives in order, so comparing it with the previous
-  list covers the first connection, every later one, and a page that adds a topic. PocketBase drops a
-  connection that has been quiet for 5 minutes, so an idle tab goes through this all day. A resolved
+- **`canutin/subscribed` → [recheck](#recheck) the stores watching one of its topics.** The server names the
+  topics whose events just started on that connection, which covers the first connection, every later one,
+  and a page that adds a topic. These messages can overtake each other, so never derive anything from their
+  order. PocketBase drops a connection that has been quiet for 5 minutes, so an idle tab goes through this
+  all day. A resolved
   `subscribe()` is not that signal: the SDK also resolves it while another subscription to the same topic
   is still waiting.
 - **A drop or a refused subscription → `retryRealtime` looks again after 2 seconds.** The SDK forgets to

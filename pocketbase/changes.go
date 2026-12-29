@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/hook"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/routine"
@@ -26,7 +27,8 @@ const everyone = ""
 
 // registerChanges tells a page whether it missed anything before its realtime events started, as
 // PocketBase never replays them. Every API response carries the server's clock, and a connection that
-// also subscribes to subscribedTopic is told when something its user can read last changed.
+// also subscribes to subscribedTopic is told, for the topics whose events just started, when something
+// its user can read last changed.
 //
 // Both live in memory. A restart changes the run id, and times from different runs never compare, so
 // everything loaded before it loads again on the next connection.
@@ -77,6 +79,11 @@ func registerChanges(e *core.ServeEvent) {
 	})
 
 	e.App.OnRealtimeSubscribeRequest().BindFunc(func(e *core.RealtimeSubscribeRequestEvent) error {
+		previous := e.Client.Subscriptions()
+		if auth, _ := e.Client.Get(apis.RealtimeClientAuthKey).(*core.Record); auth == nil {
+			// Nothing private was sent before the connection had a user
+			clear(previous)
+		}
 		if err := e.Next(); err != nil || !slices.Contains(e.Subscriptions, subscribedTopic) {
 			return err
 		}
@@ -85,19 +92,23 @@ func registerChanges(e *core.ServeEvent) {
 		if e.Auth != nil {
 			userID = e.Auth.Id
 		}
+		started := slices.DeleteFunc(slices.Clone(e.Subscriptions), func(topic string) bool {
+			_, wasSent := previous[topic]
+			return wasSent
+		})
 		mu.Lock()
 		moment := format(max(lastChange[everyone], lastChange[userID]))
 		mu.Unlock()
 		data, err := json.Marshal(map[string]any{
 			"user":       userID,
-			"topics":     e.Subscriptions,
+			"topics":     started,
 			"lastChange": moment,
 		})
 		if err != nil {
 			return fmt.Errorf("encode the last change: %w", err)
 		}
-		// Waits its turn behind earlier ones without holding up the request, as a page that stopped
-		// reading its events would do for as long as it stays connected
+		// A page that stopped reading its events would hold up the request for as long as it stays
+		// connected. These can overtake each other, so each has to make sense without the others.
 		routine.FireAndForget(func() {
 			e.Client.Send(subscriptions.Message{Name: subscribedTopic, Data: data})
 		})

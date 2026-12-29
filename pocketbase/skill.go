@@ -116,7 +116,8 @@ const skillCustomEndpointsSection = "## Custom endpoints\n\n" +
 	"`setupReady` indicates whether an administrator has been provisioned. " +
 	"The remaining fields expose the demo flag and public analytics settings from the running server; no credentials are returned.\n" +
 	"- `canutin/subscribed` — a realtime topic, not a route. A connection that includes it receives " +
-	"`{ user, topics, lastChange }` each time its subscriptions are in place. `lastChange` is the server time of the " +
+	"`{ user, topics, lastChange }` each time its subscriptions are in place, where `topics` are the ones it was not " +
+	"subscribed to before. Messages can arrive out of order. `lastChange` is the server time of the " +
 	"latest create, update, or delete of a record the user can read, or of one that gave or took away access. Every " +
 	"`/api/` response carries the server time from before it ran in `X-Canutin-Time`. Times are opaque " +
 	"`run.microseconds` strings: compare them only when `run` matches, because it changes when the server restarts. " +

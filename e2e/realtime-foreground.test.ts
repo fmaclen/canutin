@@ -35,7 +35,7 @@ async function followSidebarLink(page: Page, name: string) {
 	await sidebar.getByRole('link', { name, exact: true }).click();
 }
 
-// Lets a test hold back what the server says about subscriptions, and deliver it later in order
+// Lets a test hold back what the server says about subscriptions, and deliver it later in any order
 async function allowHoldingConfirmations(page: Page) {
 	await page.addInitScript(() => {
 		const NativeEventSource = window.EventSource;
@@ -47,6 +47,8 @@ async function allowHoldingConfirmations(page: Page) {
 			isHolding = false;
 			for (const deliver of held.splice(0)) deliver();
 		});
+		window.addEventListener('reverse-confirmations-for-test', () => held.reverse());
+		Object.assign(window, { __heldConfirmations: held });
 		window.EventSource = class extends NativeEventSource {
 			addEventListener(type: string, listener: EventListener) {
 				if (type !== 'canutin/subscribed') return super.addEventListener(type, listener);
@@ -734,6 +736,62 @@ test('a late confirmation from an earlier visit does not count for the next one'
 
 	release();
 	await expect(page.getByText('Key cutting')).toBeVisible();
+});
+
+test('confirmations that arrive out of order do not hide a change', async ({ page }) => {
+	const cordelia = await seedUser('cordelia');
+	const account = await seedAccount({
+		name: 'Holiday card',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Checking',
+		owner: cordelia.id
+	});
+	const purchase = { account: account.id, owner: cordelia.id, date: new Date().toISOString() };
+	await seedTransaction({ ...purchase, description: 'Ferry ticket', value: -28 });
+
+	await allowHoldingConfirmations(page);
+	await page.goto('/');
+	await signIn(page, cordelia.email);
+	await Promise.all([
+		waitForSubscription(page, 'accountBalances/*'),
+		goToPageViaSidebar(page, 'Settings')
+	]);
+	await Promise.all([
+		waitForSubscription(page, 'transactions/*'),
+		followSidebarLink(page, 'Transactions')
+	]);
+	await expect(page.getByText('Ferry ticket')).toBeVisible();
+
+	// Leaving stops the events and coming back asks for them again. Hold what the server says to both.
+	await page.evaluate(() => window.dispatchEvent(new Event('hold-confirmations-for-test')));
+	await Promise.all([
+		waitForSubscription(page, 'accountBalances/*'),
+		followSidebarLink(page, 'Settings')
+	]);
+	let release = () => {};
+	const gate = new Promise<void>((resolve) => (release = resolve));
+	await page.route('**/api/realtime', async (route) => {
+		if ((route.request().postData() ?? '').includes('transactions/*')) await gate;
+		await route.continue();
+	});
+	await followSidebarLink(page, 'Transactions');
+	await expect(page.getByText('Ferry ticket')).toBeVisible();
+	await seedTransaction({ ...purchase, description: 'Beach towel', value: -17 });
+	release();
+	await expect
+		.poll(() =>
+			page.evaluate(
+				() => (window as unknown as { __heldConfirmations: unknown[] }).__heldConfirmations.length
+			)
+		)
+		.toBe(2);
+	await expect(page.getByText('Beach towel')).not.toBeVisible();
+
+	await page.evaluate(() => {
+		window.dispatchEvent(new Event('reverse-confirmations-for-test'));
+		window.dispatchEvent(new Event('release-confirmations-for-test'));
+	});
+	await expect(page.getByText('Beach towel')).toBeVisible();
 });
 
 test('live updates keep working after changing language', async ({ page }) => {

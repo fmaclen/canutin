@@ -31,8 +31,6 @@ export class PocketBaseContext {
 	authedClient: TypedPocketBase;
 
 	private _syncs = new SvelteMap<StaleSync, Watch>();
-	// What the server last said it sends events for on the current connection
-	private _liveTopics: string[] = [];
 	private _realtimeRetry: ReturnType<typeof setTimeout> | undefined;
 	private _probe: Promise<boolean> | null = null;
 	// Fires on the two browser signals that a dead connection may be usable again: the network
@@ -73,7 +71,6 @@ export class PocketBaseContext {
 			return data;
 		};
 		this.authedClient.realtime.onDisconnect = () => {
-			this._liveTopics = [];
 			for (const sync of this._syncs.keys()) sync.connectionLost();
 			// The SDK queues its own reconnect right after this, so defer to join that attempt
 			queueMicrotask(() => this.connectRealtime());
@@ -140,17 +137,13 @@ export class PocketBaseContext {
 		Promise.all([
 			// Replaces the listener left by a failed attempt
 			realtime.unsubscribe(SUBSCRIBED_TOPIC),
-			// Only this says that events are coming. The SDK resolves a subscription without asking the
-			// server when another one to the same topic is still waiting for its answer. The server's lists
-			// arrive in order, so a topic missing from the previous one was not being sent until now.
+			// Names the topics whose events just started. The SDK is no judge of that: it resolves a
+			// subscription without asking the server when another one to the same topic is still waiting.
 			realtime.subscribe(SUBSCRIBED_TOPIC, (subscribed) => {
 				if (this._syncs.size === 0 || !this.hasSession()) return;
 				if (subscribed.user !== this.authedClient.authStore.record?.id) return;
-				const topics: string[] = subscribed.topics;
-				const added = topics.filter((topic) => !this._liveTopics.includes(topic));
-				this._liveTopics = topics;
 				for (const [sync, { collections }] of this._syncs)
-					if (collections.some((collection) => added.includes(`${collection}/*`)))
+					if (collections.some((collection) => subscribed.topics.includes(`${collection}/*`)))
 						sync.recheck(subscribed.lastChange);
 			})
 		]).catch((error) => {
@@ -160,17 +153,15 @@ export class PocketBaseContext {
 	}
 
 	// Connects again if the SDK has not by then. A connection that is up is left alone however slow it
-	// is, unless `isBroken` says it can never send what some store is still waiting for.
+	// is, unless `isBroken` says it will never send everything it was asked for.
 	private retryRealtime(isBroken: boolean) {
 		clearTimeout(this._realtimeRetry);
 		this._realtimeRetry = setTimeout(() => {
 			const { authStore, realtime } = this.authedClient;
 			if (!realtime.isConnected) return this.connectRealtime();
-			const watched = [...this._syncs.values()].flatMap(({ collections }) => collections);
 			// HACK: the SDK takes a refused subscription for sent and never repeats it on the same
 			// connection (pocketbase 0.30.0). Saving the session again is the public way to replace it.
-			if (isBroken && watched.some((name) => !this._liveTopics.includes(`${name}/*`)))
-				authStore.save(authStore.token, authStore.record);
+			if (isBroken && this._syncs.size > 0) authStore.save(authStore.token, authStore.record);
 		}, REALTIME_RETRY_MS);
 	}
 
