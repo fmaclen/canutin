@@ -170,6 +170,7 @@ export async function seedAccount(accountInput: {
 }
 
 export async function seedAccountBalance(accountBalanceInput: {
+	id?: AccountBalancesRecord['id'];
 	account: AccountBalancesRecord['account'];
 	owner: AccountBalancesRecord['owner'];
 	asOf: AccountBalancesRecord['asOf'];

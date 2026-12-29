@@ -1,89 +1,41 @@
 <script lang="ts">
 	import { UTCDate } from '@date-fns/utc';
-	import { eachDayOfInterval, startOfDay, subYears } from 'date-fns';
+	import { eachDayOfInterval, endOfDay, startOfDay, subYears } from 'date-fns';
 	import { untrack } from 'svelte';
 
-	import {
-		advanceTrendSecurityValue,
-		latestIndexBeforeOrEqual,
-		type TrendSecurityValueState
-	} from '$lib/balance-series';
 	import { formatCurrency } from '$lib/components/currency';
 	import TimeSeriesChart from '$lib/components/time-series-chart.svelte';
-	import { getExchangeRatesContext } from '$lib/exchange-rates.svelte';
 	import { m } from '$lib/paraglide/messages';
 	import type { AccountsResponse, AssetsResponse } from '$lib/pocketbase.schema';
 
 	import {
-		type BalanceGroup,
-		type TrendGroupKey as GroupKey,
-		type PreparedTrendMaps,
+		createTrendReader,
+		trendGroupByBalanceGroup,
 		type TrendSeriesRow as Row,
-		type TrendMemberSeries
+		type TrendMemberSeries,
+		type TrendSource
 	} from './trends';
 
 	let {
 		maxStart,
 		memberSeries = $bindable(),
 		isLoading,
-		prepared,
+		sources,
 		rawAccounts,
 		rawAssets
 	}: {
 		maxStart: Date | null;
 		memberSeries: TrendMemberSeries;
 		isLoading: boolean;
-		prepared: PreparedTrendMaps;
+		sources: TrendSource[];
 		rawAccounts: AccountsResponse[];
 		rawAssets: AssetsResponse[];
 	} = $props();
-
-	type GroupSums = Record<Exclude<GroupKey, 'net'>, number>;
-	type GroupUnconverted = Record<Exclude<GroupKey, 'net'>, boolean>;
-
-	const fx = getExchangeRatesContext();
 
 	// Full-range rows computed once per data change; the chart's period chooser only reslices
 	// them. Raw state: the rows are replaced wholesale and never mutated, so the charts skip
 	// per-property proxy traps over the ~1,800-row series.
 	let seriesRows: Row[] = $state.raw([]);
-
-	function convertSnapshot<T extends { asOf: string }>(
-		balances: T[],
-		index: number,
-		rawValue: (balance: T) => number,
-		currency: string,
-		terminatedAt: string | undefined,
-		datePoint: Date
-	) {
-		if (index < 0 || (terminatedAt && datePoint >= new Date(terminatedAt))) {
-			return { value: 0, isConverted: false, isUnconverted: false };
-		}
-		const balance = balances[index];
-		return fx.convert(rawValue(balance), currency, balance.asOf);
-	}
-
-	function groupKey(group: BalanceGroup) {
-		return group === 'CASH'
-			? 'cash'
-			: group === 'DEBT'
-				? 'debt'
-				: group === 'INVESTMENT'
-					? 'investment'
-					: 'other';
-	}
-
-	function accumulateGroup(
-		sums: GroupSums,
-		unconverted: GroupUnconverted,
-		group: BalanceGroup,
-		value: number,
-		isUnconverted: boolean
-	) {
-		const key = groupKey(group);
-		if (!isUnconverted) sums[key] += value;
-		unconverted[key] ||= isUnconverted;
-	}
 
 	function recomputeSeries() {
 		const [previousSeriesRows, previousMemberSeries] = untrack(() => [seriesRows, memberSeries]);
@@ -101,139 +53,12 @@
 
 		const datePoints = eachDayOfInterval({ start: new UTCDate(start), end: new UTCDate(now) });
 
-		const {
-			accountBalancesByAccountId,
-			securityBalancesByAccountSecurity,
-			assetBalancesByAssetId,
-			accountById,
-			assetById,
-			securityCurrencyById
-		} = prepared;
-
-		// Plain records for the scratch state: it is written tens of thousands of times per
-		// recompute and needs no reactivity of its own.
-		const accountIndexPointer: Record<string, number> = {};
-		for (const [accountId, balances] of accountBalancesByAccountId)
-			accountIndexPointer[accountId] = latestIndexBeforeOrEqual(balances, datePoints[0], -1);
-		const securityValueState: Record<string, TrendSecurityValueState> = {};
-		const assetIndexPointer: Record<string, number> = {};
-		for (const [assetId, balances] of assetBalancesByAssetId)
-			assetIndexPointer[assetId] = latestIndexBeforeOrEqual(balances, datePoints[0], -1);
-
-		// Per-entity daily values for the group charts, keyed by account/asset id. Days without a
-		// contribution stay null so a windowed slice can tell "no data in this window" (member
-		// dropped) apart from a contributed zero.
-		const memberValues: Record<string, Array<number | null>> = {};
-		function addMemberValue(id: string, pointIndex: number, value: number) {
-			const values = (memberValues[id] ??= new Array<number | null>(datePoints.length).fill(null));
-			values[pointIndex] = (values[pointIndex] ?? 0) + value;
-		}
-
-		const rows: Row[] = [];
-		for (const [pointIndex, datePoint] of datePoints.entries()) {
-			const sums: GroupSums = { cash: 0, debt: 0, investment: 0, other: 0 };
-			const unconverted: GroupUnconverted = {
-				cash: false,
-				debt: false,
-				investment: false,
-				other: false
-			};
-
-			for (const [accountId, balances] of accountBalancesByAccountId) {
-				const meta = accountById.get(accountId);
-				if (!meta) continue;
-				const previousIndex = accountIndexPointer[accountId] ?? -1;
-				const index = latestIndexBeforeOrEqual(balances, datePoint, previousIndex);
-				accountIndexPointer[accountId] = index;
-				const conversion = convertSnapshot(
-					balances,
-					index,
-					(balance) => balance.value ?? 0,
-					meta.currency,
-					meta.closed,
-					datePoint
-				);
-				accumulateGroup(
-					sums,
-					unconverted,
-					meta.balanceGroup as BalanceGroup,
-					conversion.value,
-					conversion.isUnconverted
-				);
-				if (index >= 0 && !(meta.closed && datePoint >= new Date(meta.closed)))
-					addMemberValue(accountId, pointIndex, conversion.isUnconverted ? 0 : conversion.value);
-			}
-
-			for (const [key, balances] of securityBalancesByAccountSecurity) {
-				const accountId = balances[0]?.account;
-				if (!accountId) continue;
-				const meta = accountById.get(accountId);
-				if (!meta) continue;
-				if (meta.closed && datePoint >= new Date(meta.closed)) continue;
-				const state = (securityValueState[key] ??= {
-					index: -1,
-					lastKnownValue: null,
-					soldOut: false
-				});
-				const rawValue = advanceTrendSecurityValue(balances, datePoint, state);
-				if (rawValue === null) continue;
-				// NOTE: securities load from a different context than these balances, so their currency
-				// map can briefly lag; fall back to the account's currency so all-USD data stays
-				// unconverted instead of flashing an FX indicator during that window.
-				const conversion = fx.convert(
-					rawValue,
-					securityCurrencyById.get(balances[0].security) ?? meta.currency,
-					balances[state.index].asOf
-				);
-				accumulateGroup(
-					sums,
-					unconverted,
-					meta.balanceGroup as BalanceGroup,
-					conversion.value,
-					conversion.isUnconverted
-				);
-				// Positions roll up into their owning account's series
-				addMemberValue(accountId, pointIndex, conversion.isUnconverted ? 0 : conversion.value);
-			}
-
-			for (const [assetId, balances] of assetBalancesByAssetId) {
-				const meta = assetById.get(assetId);
-				if (!meta) continue;
-				const previousIndex = assetIndexPointer[assetId] ?? -1;
-				const index = latestIndexBeforeOrEqual(balances, datePoint, previousIndex);
-				assetIndexPointer[assetId] = index;
-				const conversion = convertSnapshot(
-					balances,
-					index,
-					(balance) => balance.marketValue ?? 0,
-					meta.currency,
-					meta.sold,
-					datePoint
-				);
-				accumulateGroup(
-					sums,
-					unconverted,
-					meta.balanceGroup as BalanceGroup,
-					conversion.value,
-					conversion.isUnconverted
-				);
-				if (index >= 0 && !(meta.sold && datePoint >= new Date(meta.sold)))
-					addMemberValue(assetId, pointIndex, conversion.isUnconverted ? 0 : conversion.value);
-			}
-
-			const net = sums.cash + sums.debt + sums.investment + sums.other;
-			const netIsUnconverted =
-				unconverted.cash || unconverted.debt || unconverted.investment || unconverted.other;
-			rows.push({
-				date: datePoint,
-				net,
-				cash: sums.cash,
-				debt: sums.debt,
-				investment: sums.investment,
-				other: sums.other,
-				isUnconverted: { net: netIsUnconverted, ...unconverted }
-			});
-		}
+		const readTrends = createTrendReader(sources);
+		const days = datePoints.map((date) => {
+			const dayEnd = endOfDay(new UTCDate(date)).getTime();
+			return { date, ...readTrends(date.getTime(), dayEnd, dayEnd) };
+		});
+		const rows: Row[] = days.map(({ date, totals }) => ({ date, ...totals }));
 
 		if (
 			previousSeriesRows.length !== rows.length ||
@@ -256,18 +81,21 @@
 		)
 			seriesRows = rows;
 
+		// Days without a contribution are null so a windowed slice can tell "no data in this window"
+		// (member dropped) apart from a contributed zero
+		const members = [...rawAccounts, ...rawAssets].filter((entity) =>
+			days.some((day) => entity.id in day.members)
+		);
 		const nextMemberSeries: TrendMemberSeries = {
-			members: [...rawAccounts, ...rawAssets]
-				.filter((entity) => entity.id in memberValues)
-				.map((entity) => ({
-					key: entity.id,
-					label: entity.name,
-					group: groupKey(entity.balanceGroup as BalanceGroup)
-				})),
-			rows: datePoints.map((date, index) => ({
-				date,
+			members: members.map((entity) => ({
+				key: entity.id,
+				label: entity.name,
+				group: trendGroupByBalanceGroup[entity.balanceGroup]
+			})),
+			rows: days.map((day) => ({
+				date: day.date,
 				values: Object.fromEntries(
-					Object.entries(memberValues).map(([id, values]) => [id, values[index]] as const)
+					members.map((entity) => [entity.id, day.members[entity.id] ?? null] as const)
 				)
 			}))
 		};

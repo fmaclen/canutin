@@ -1,119 +1,36 @@
 <script lang="ts">
 	import { UTCDate } from '@date-fns/utc';
-	import { endOfDay, startOfYear, sub } from 'date-fns';
+	import { endOfDay, startOfDay, startOfYear, sub } from 'date-fns';
 
-	import {
-		advanceTrendSecurityValue,
-		type TrendSecurityBalance,
-		type TrendSecurityValueState
-	} from '$lib/balance-series';
 	import { formatCurrency } from '$lib/components/currency';
 	import Empty from '$lib/components/empty.svelte';
 	import { Skeleton } from '$lib/components/ui/skeleton/index';
 	import * as Table from '$lib/components/ui/table/index';
 	import * as Tooltip from '$lib/components/ui/tooltip/index.js';
-	import { getExchangeRatesContext } from '$lib/exchange-rates.svelte';
 	import { getFormattingLocale } from '$lib/interface-preferences.svelte';
 	import { m } from '$lib/paraglide/messages';
-	import type {
-		AccountBalancesResponse,
-		AccountsResponse,
-		AssetBalancesResponse,
-		AssetsResponse
-	} from '$lib/pocketbase.schema';
+	import type { AccountsResponse, AssetsResponse } from '$lib/pocketbase.schema';
 
-	import { findEarliestBalanceDate, type BalanceGroup, type PreparedTrendMaps } from './trends';
+	import { createTrendReader, type TrendGroupKey as GroupKey, type TrendSource } from './trends';
 
 	let {
 		isLoading,
-		prepared,
-		fullHistoryPrepared,
+		sources,
 		rawAccounts,
-		rawAssets,
-		rawFullHistoryAccountBalances,
-		rawFullHistorySecurityBalances,
-		rawFullHistoryAssetBalances
+		rawAssets
 	}: {
 		isLoading: boolean;
-		prepared: PreparedTrendMaps;
-		fullHistoryPrepared: PreparedTrendMaps;
+		sources: TrendSource[];
 		rawAccounts: AccountsResponse[];
 		rawAssets: AssetsResponse[];
-		rawFullHistoryAccountBalances: AccountBalancesResponse[];
-		rawFullHistorySecurityBalances: TrendSecurityBalance[];
-		rawFullHistoryAssetBalances: AssetBalancesResponse[];
 	} = $props();
 
-	const fx = getExchangeRatesContext();
 	const isEmpty = $derived(!rawAccounts.length && !rawAssets.length);
 
-	type GroupKey = 'net' | 'cash' | 'debt' | 'investment' | 'other';
-	// NOTE: trends hides the converted-amount indicator (page-scoped FX rule), so only the
-	// unconvertible warning is tracked per group; the converted values themselves are unchanged.
-	type FxFlags = { isUnconverted: boolean };
-	type Totals = Record<GroupKey, number> & { fx: Record<GroupKey, FxFlags> };
-
-	function freshTotals() {
-		return {
-			net: 0,
-			cash: 0,
-			debt: 0,
-			investment: 0,
-			other: 0,
-			fx: {
-				net: { isUnconverted: false },
-				cash: { isUnconverted: false },
-				debt: { isUnconverted: false },
-				investment: { isUnconverted: false },
-				other: { isUnconverted: false }
-			}
-		};
-	}
-
-	function convertSnapshot<T extends { asOf: string }>(
-		balances: T[],
-		index: number,
-		rawValue: (balance: T) => number,
-		currency: string,
-		terminatedAt: string | undefined,
-		datePoint: Date
-	) {
-		if (index < 0 || (terminatedAt && datePoint >= new Date(terminatedAt))) {
-			return { value: 0, isConverted: false, isUnconverted: false };
-		}
-		const balance = balances[index];
-		return fx.convert(rawValue(balance), currency, balance.asOf);
-	}
-
-	function accumulateGroup(
-		totals: Totals,
-		group: BalanceGroup,
-		value: number,
-		conversion: FxFlags
-	) {
-		const key =
-			group === 'CASH'
-				? 'cash'
-				: group === 'DEBT'
-					? 'debt'
-					: group === 'INVESTMENT'
-						? 'investment'
-						: 'other';
-		if (!conversion.isUnconverted) {
-			totals[key] += value;
-			totals.net += value;
-		}
-		for (const groupKey of [key, 'net'] as const) {
-			totals.fx[groupKey] = {
-				isUnconverted: totals.fx[groupKey].isUnconverted || conversion.isUnconverted
-			};
-		}
-	}
-
-	function combineFx(a: FxFlags, b: FxFlags) {
-		return {
-			isUnconverted: a.isUnconverted || b.isUnconverted
-		};
+	// Returns a function giving the totals at a moment. Call it with ascending times.
+	function createTotalsReader() {
+		const readTrends = createTrendReader(sources);
+		return (time: number) => readTrends(time, time, endOfDay(new UTCDate(time)).getTime()).totals;
 	}
 
 	type PeriodOffset = {
@@ -147,103 +64,6 @@
 		return (currentAbs - previousAbs) / previousAbs;
 	}
 
-	function computeTotals(maps: PreparedTrendMaps, anchorDates: Date[]) {
-		const {
-			accountBalancesByAccountId,
-			securityBalancesByAccountSecurity,
-			assetBalancesByAssetId,
-			accountById,
-			assetById,
-			securityCurrencyById
-		} = maps;
-		const ascendingDates = [...anchorDates].sort((a, b) => a.getTime() - b.getTime());
-		const indexByTime = new Map(
-			ascendingDates.map((date, index) => [date.getTime(), index] as const)
-		);
-		const totalsAscending = ascendingDates.map(() => freshTotals());
-
-		for (const [accountId, balances] of accountBalancesByAccountId) {
-			const meta = accountById.get(accountId);
-			if (!meta) continue;
-			let pointer = -1;
-			for (let dateIndex = 0; dateIndex < ascendingDates.length; dateIndex++) {
-				const datePoint = ascendingDates[dateIndex];
-				while (pointer + 1 < balances.length && new Date(balances[pointer + 1].asOf) <= datePoint)
-					pointer++;
-				const conversion = convertSnapshot(
-					balances,
-					pointer,
-					(balance) => balance.value ?? 0,
-					meta.currency,
-					meta.closed,
-					datePoint
-				);
-				accumulateGroup(
-					totalsAscending[dateIndex],
-					meta.balanceGroup as BalanceGroup,
-					conversion.value,
-					conversion
-				);
-			}
-		}
-		for (const balances of securityBalancesByAccountSecurity.values()) {
-			const accountId = balances[0]?.account;
-			const meta = accountId ? accountById.get(accountId) : null;
-			if (!meta) continue;
-			const securityValueState = {
-				index: -1,
-				lastKnownValue: null,
-				soldOut: false
-			} satisfies TrendSecurityValueState;
-			for (let dateIndex = 0; dateIndex < ascendingDates.length; dateIndex++) {
-				const datePoint = ascendingDates[dateIndex];
-				if (meta.closed && datePoint >= new Date(meta.closed)) continue;
-				const rawValue = advanceTrendSecurityValue(balances, datePoint, securityValueState);
-				if (rawValue === null) continue;
-				// NOTE: securities load from a different context than these balances, so their currency
-				// map can briefly lag; fall back to the account's currency so all-USD data stays
-				// unconverted instead of flashing an FX indicator during that window.
-				const conversion = fx.convert(
-					rawValue,
-					securityCurrencyById.get(balances[0].security) ?? meta.currency,
-					balances[securityValueState.index].asOf
-				);
-				accumulateGroup(
-					totalsAscending[dateIndex],
-					meta.balanceGroup as BalanceGroup,
-					conversion.value,
-					conversion
-				);
-			}
-		}
-		for (const [assetId, balances] of assetBalancesByAssetId) {
-			const meta = assetById.get(assetId);
-			if (!meta) continue;
-			let pointer = -1;
-			for (let dateIndex = 0; dateIndex < ascendingDates.length; dateIndex++) {
-				const datePoint = ascendingDates[dateIndex];
-				while (pointer + 1 < balances.length && new Date(balances[pointer + 1].asOf) <= datePoint)
-					pointer++;
-				const conversion = convertSnapshot(
-					balances,
-					pointer,
-					(balance) => balance.marketValue ?? 0,
-					meta.currency,
-					meta.sold,
-					datePoint
-				);
-				accumulateGroup(
-					totalsAscending[dateIndex],
-					meta.balanceGroup as BalanceGroup,
-					conversion.value,
-					conversion
-				);
-			}
-		}
-
-		return anchorDates.map((date) => totalsAscending[indexByTime.get(date.getTime())!]);
-	}
-
 	const rowLabels = {
 		net: m.trends_series_net_label(),
 		cash: m.trends_series_cash_label(),
@@ -253,133 +73,80 @@
 	};
 
 	const table = $derived.by(() => {
-		const END_OF_TIME = new Date('9999-12-31T23:59:59.999Z');
-		const now = END_OF_TIME;
-
-		const boundedPeriods = periods.filter((periodDef) => !periodDef.offset.max);
-		const anchorDates = boundedPeriods.map((periodDef) => {
-			if (periodDef.offset.ytd) return endOfDay(startOfYear(new UTCDate()));
-			const anchorDate = sub(new UTCDate(), periodDef.offset);
-			return endOfDay(anchorDate);
-		});
-		const totals = computeTotals(prepared, [...anchorDates, now]);
-		const current = totals[totals.length - 1];
-
-		const allTimes = [
-			...rawFullHistoryAccountBalances.map((balance) => new Date(balance.asOf).getTime()),
-			...rawFullHistorySecurityBalances.map((balance) => new Date(balance.asOf).getTime()),
-			...rawFullHistoryAssetBalances.map((balance) => new Date(balance.asOf).getTime())
-		];
-		const uniqueAscendingTimes = Array.from(new Set(allTimes)).sort((a, b) => a - b);
-		const totalsAll = computeTotals(
-			fullHistoryPrepared,
-			uniqueAscendingTimes.map((timestamp) => new Date(timestamp))
+		const END_OF_TIME = new Date('9999-12-31T23:59:59.999Z').getTime();
+		const totalsAt = createTotalsReader();
+		// Year to date can fall on either side of six months, so the anchors are sorted first
+		const totalsByPeriod = new Map(
+			periods
+				.filter((period) => !period.offset.max)
+				.map((period) => {
+					const anchor = period.offset.ytd
+						? startOfYear(new UTCDate())
+						: sub(new UTCDate(), period.offset);
+					return [period.key, endOfDay(anchor).getTime()] as const;
+				})
+				.sort(([, a], [, b]) => a - b)
+				.map(([key, time]) => [key, totalsAt(time)] as const)
 		);
-		const baseline = freshTotals();
-		const baselineFilled: Record<GroupKey, boolean> = {
-			net: false,
-			cash: false,
-			debt: false,
-			investment: false,
-			other: false
-		};
-		for (const row of totalsAll) {
-			for (const key of Object.keys(baselineFilled) as GroupKey[]) {
-				if (baselineFilled[key] || row[key] === 0) continue;
+		const current = totalsAt(END_OF_TIME);
+
+		// MAX compares each group with its first total that is not zero. The search skips to the first
+		// day with an amount to add, and stops as soon as every group has its total.
+		const uniqueAscendingTimes = Array.from(
+			new Set(sources.flatMap((source) => source.steps.map((step) => step.time)))
+		).sort((a, b) => a - b);
+		const baselineTotalsAt = createTotalsReader();
+		// All zeros, which is where a group that never has a value stays
+		const baseline = createTrendReader([])(0, 0, 0).totals;
+		let pending = (['net', 'cash', 'debt', 'investment', 'other'] as const).map((key) => ({
+			key,
+			start: Math.min(
+				...sources
+					.filter((source) => key === 'net' || source.group === key)
+					.map((source) => {
+						const first = source.steps.find((step) => step.value && !step.isUnconverted);
+						// A position counts for the whole of its day
+						return first ? startOfDay(new UTCDate(first.time)).getTime() : Number.POSITIVE_INFINITY;
+					})
+			)
+		}));
+		for (const time of uniqueAscendingTimes) {
+			if (pending.every(({ start }) => time < start)) continue;
+			const row = baselineTotalsAt(time);
+			pending = pending.filter(({ key }) => {
+				if (row[key] === 0) return true;
 				baseline[key] = row[key];
-				baseline.fx[key] = row.fx[key];
-				baselineFilled[key] = true;
-			}
-			if (Object.values(baselineFilled).every(Boolean)) break;
+				baseline.isUnconverted[key] = row.isUnconverted[key];
+				return false;
+			});
+			if (!pending.length) break;
 		}
 
-		const fullHistoryCurrent = computeTotals(fullHistoryPrepared, [now])[0];
-		const fullHistoryEarliest = findEarliestBalanceDate(
-			rawFullHistoryAccountBalances,
-			rawFullHistorySecurityBalances,
-			rawFullHistoryAssetBalances
-		);
-		let boundedColumnIndex = 0;
-		const columns = periods.map((periodDef) => {
-			if (periodDef.offset.max) {
+		const columns = periods.map((period) => {
+			// Only MAX has no anchor date
+			const previous = totalsByPeriod.get(period.key) ?? baseline;
+			function compare(group: GroupKey) {
 				return {
-					key: periodDef.key,
-					label: periodDef.label,
-					at: fullHistoryEarliest ? new Date(fullHistoryEarliest) : now,
-					values: {
-						net: {
-							pct: percentChange(fullHistoryCurrent.net, baseline.net),
-							cur: fullHistoryCurrent.net,
-							prev: baseline.net,
-							fx: combineFx(fullHistoryCurrent.fx.net, baseline.fx.net)
-						},
-						cash: {
-							pct: percentChange(fullHistoryCurrent.cash, baseline.cash),
-							cur: fullHistoryCurrent.cash,
-							prev: baseline.cash,
-							fx: combineFx(fullHistoryCurrent.fx.cash, baseline.fx.cash)
-						},
-						debt: {
-							pct: percentChangeDebtMagnitude(fullHistoryCurrent.debt, baseline.debt),
-							cur: fullHistoryCurrent.debt,
-							prev: baseline.debt,
-							fx: combineFx(fullHistoryCurrent.fx.debt, baseline.fx.debt)
-						},
-						investment: {
-							pct: percentChange(fullHistoryCurrent.investment, baseline.investment),
-							cur: fullHistoryCurrent.investment,
-							prev: baseline.investment,
-							fx: combineFx(fullHistoryCurrent.fx.investment, baseline.fx.investment)
-						},
-						other: {
-							pct: percentChange(fullHistoryCurrent.other, baseline.other),
-							cur: fullHistoryCurrent.other,
-							prev: baseline.other,
-							fx: combineFx(fullHistoryCurrent.fx.other, baseline.fx.other)
-						}
-					}
+					pct:
+						group === 'debt'
+							? percentChangeDebtMagnitude(current.debt, previous.debt)
+							: percentChange(current[group], previous[group]),
+					cur: current[group],
+					prev: previous[group],
+					// NOTE: trends hides the converted-amount indicator (page-scoped FX rule), so only the
+					// unconvertible warning is shown; the converted values themselves are unchanged.
+					isUnconverted: current.isUnconverted[group] || previous.isUnconverted[group]
 				};
 			}
-
-			const previousTotals = totals[boundedColumnIndex];
-			const at = anchorDates[boundedColumnIndex];
-			boundedColumnIndex++;
-
 			return {
-				key: periodDef.key,
-				label: periodDef.label,
-				at,
+				key: period.key,
+				label: period.label,
 				values: {
-					net: {
-						pct: percentChange(current.net, previousTotals.net),
-						cur: current.net,
-						prev: previousTotals.net,
-						fx: combineFx(current.fx.net, previousTotals.fx.net)
-					},
-					cash: {
-						pct: percentChange(current.cash, previousTotals.cash),
-						cur: current.cash,
-						prev: previousTotals.cash,
-						fx: combineFx(current.fx.cash, previousTotals.fx.cash)
-					},
-					debt: {
-						pct: percentChangeDebtMagnitude(current.debt, previousTotals.debt),
-						cur: current.debt,
-						prev: previousTotals.debt,
-						fx: combineFx(current.fx.debt, previousTotals.fx.debt)
-					},
-					investment: {
-						pct: percentChange(current.investment, previousTotals.investment),
-						cur: current.investment,
-						prev: previousTotals.investment,
-						fx: combineFx(current.fx.investment, previousTotals.fx.investment)
-					},
-					other: {
-						pct: percentChange(current.other, previousTotals.other),
-						cur: current.other,
-						prev: previousTotals.other,
-						fx: combineFx(current.fx.other, previousTotals.fx.other)
-					}
+					net: compare('net'),
+					cash: compare('cash'),
+					debt: compare('debt'),
+					investment: compare('investment'),
+					other: compare('other')
 				}
 			};
 		});
@@ -414,10 +181,10 @@
 	}
 </script>
 
-{#snippet pctCell(pct: number | null, prev: number, cur: number, flags: FxFlags)}
+{#snippet pctCell(pct: number | null, prev: number, cur: number, isUnconverted: boolean)}
 	{#if pct === null}
 		<span class="text-muted-foreground">~</span>
-	{:else if flags.isUnconverted}
+	{:else if isUnconverted}
 		<Tooltip.Root>
 			<Tooltip.Trigger
 				class="border-border text-muted-foreground inline-block border-b border-dashed leading-none hover:border-current"
@@ -453,8 +220,13 @@
 	{/if}
 {/snippet}
 
-{#snippet allocationCell(pct: number, currentValue: number, flags: FxFlags, tooltipClass: string)}
-	{#if flags.isUnconverted}
+{#snippet allocationCell(
+	pct: number,
+	currentValue: number,
+	isUnconverted: boolean,
+	tooltipClass: string
+)}
+	{#if isUnconverted}
 		<Tooltip.Root>
 			<Tooltip.Trigger
 				class="border-border text-muted-foreground inline-block border-b border-dashed leading-none hover:border-current"
@@ -511,7 +283,7 @@
 										c.values.net.pct,
 										c.values.net.prev,
 										c.values.net.cur,
-										c.values.net.fx
+										c.values.net.isUnconverted
 									)}
 								</Table.Cell>
 							{/each}
@@ -519,7 +291,7 @@
 								{@render allocationCell(
 									table.allocation.net,
 									table.current.net,
-									table.current.fx.net,
+									table.current.isUnconverted.net,
 									'text-sm'
 								)}
 							</Table.Cell>
@@ -534,7 +306,7 @@
 										c.values.cash.pct,
 										c.values.cash.prev,
 										c.values.cash.cur,
-										c.values.cash.fx
+										c.values.cash.isUnconverted
 									)}
 								</Table.Cell>
 							{/each}
@@ -542,7 +314,7 @@
 								{@render allocationCell(
 									table.allocation.cash,
 									table.current.cash,
-									table.current.fx.cash,
+									table.current.isUnconverted.cash,
 									'text-sm'
 								)}
 							</Table.Cell>
@@ -557,7 +329,7 @@
 										c.values.debt.pct,
 										c.values.debt.prev,
 										c.values.debt.cur,
-										c.values.debt.fx
+										c.values.debt.isUnconverted
 									)}
 								</Table.Cell>
 							{/each}
@@ -565,7 +337,7 @@
 								{@render allocationCell(
 									table.allocation.debt,
 									table.current.debt,
-									table.current.fx.debt,
+									table.current.isUnconverted.debt,
 									'font-normal'
 								)}
 							</Table.Cell>
@@ -581,7 +353,7 @@
 										c.values.investment.pct,
 										c.values.investment.prev,
 										c.values.investment.cur,
-										c.values.investment.fx
+										c.values.investment.isUnconverted
 									)}
 								</Table.Cell>
 							{/each}
@@ -589,7 +361,7 @@
 								{@render allocationCell(
 									table.allocation.investment,
 									table.current.investment,
-									table.current.fx.investment,
+									table.current.isUnconverted.investment,
 									'font-normal'
 								)}
 							</Table.Cell>
@@ -604,7 +376,7 @@
 										c.values.other.pct,
 										c.values.other.prev,
 										c.values.other.cur,
-										c.values.other.fx
+										c.values.other.isUnconverted
 									)}
 								</Table.Cell>
 							{/each}
@@ -612,7 +384,7 @@
 								{@render allocationCell(
 									table.allocation.other,
 									table.current.other,
-									table.current.fx.other,
+									table.current.isUnconverted.other,
 									'font-normal'
 								)}
 							</Table.Cell>

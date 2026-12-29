@@ -4,7 +4,7 @@
 
 	export type PeriodKey = '3m' | '6m' | 'ytd' | '1y' | '2y' | '5y' | 'max';
 
-	export function computeBoundedHistoryStart(period: PeriodKey) {
+	function computeBoundedHistoryStart(period: PeriodKey) {
 		const now = startOfDay(new UTCDate());
 		if (period === '3m') return subMonths(now, 3);
 		if (period === '6m') return subMonths(now, 6);

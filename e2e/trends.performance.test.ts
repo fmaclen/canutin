@@ -271,9 +271,8 @@ test('trends performance table', async ({ page, isMobile }) => {
 		/^36[67]$/
 	);
 
-	// The performance table is bounded to 5 years, but the MAX growth chart receives the
-	// full-history balances, so its range start reaches the earliest seeded balance (6 years
-	// back) rather than the 2Y window start.
+	// The MAX growth chart starts at the earliest seeded balance (6 years back) rather than
+	// at the 2Y window start.
 	await growthPeriodTabs.getByRole('tab', { name: 'MAX' }).click();
 	const maxChart = page.locator('[data-growth-chart][data-chart-period="max"]');
 	await expect(maxChart).toHaveAttribute('data-chart-start', earliest.toISOString().slice(0, 10));
