@@ -454,20 +454,20 @@ test('live updates keep working after changing language', async ({ page }) => {
 });
 
 test('live updates start after the connection drops while it is being set up', async ({ page }) => {
-	const perpetua = await seedUser('perpetua');
+	const ferelith = await seedUser('ferelith');
 	const account = await seedAccount({
 		name: 'Bicycle fund',
 		balanceGroup: AccountsBalanceGroupOptions.CASH,
 		balanceType: 'Savings',
-		owner: perpetua.id
+		owner: ferelith.id
 	});
 	const balance = await seedAccountBalance({
 		account: account.id,
-		owner: perpetua.id,
+		owner: ferelith.id,
 		asOf: new Date().toISOString(),
 		value: 410
 	});
-	const perpetuaPB = await getUserPB(perpetua.email);
+	const ferelithPB = await getUserPB(ferelith.email);
 
 	// The connection opens, but its first subscription is never answered
 	await trackRealtime(page, 'accountBalances/*');
@@ -481,38 +481,42 @@ test('live updates start after the connection drops while it is being set up', a
 		page.waitForRequest(
 			(request) => request.url().endsWith('/api/realtime') && request.method() === 'POST'
 		),
-		signIn(page, perpetua.email)
+		signIn(page, ferelith.email)
 	]);
 	const netWorth = page.getByRole('region', { name: 'Net worth' });
 	await expect(netWorth).toContainText('$410');
 
-	const caughtUp = waitForCatchUp(page, perpetua.id, 'accountBalances/*', 'latestAccountBalances');
+	const caughtUp = waitForCatchUp(page, ferelith.id, 'accountBalances/*', 'latestAccountBalances');
 	await dropRealtime(page);
-	await perpetuaPB.collection('accountBalances').update(balance.id, { value: 520 });
+	await ferelithPB.collection('accountBalances').update(balance.id, { value: 520 });
 	await caughtUp;
 	await expect(netWorth).toContainText('$520');
 
-	await perpetuaPB.collection('accountBalances').update(balance.id, { value: 630 });
+	await ferelithPB.collection('accountBalances').update(balance.id, { value: 630 });
 	await expect(netWorth).toContainText('$630');
-	expect(await realtimeRecords(page)).toContainEqual(expect.objectContaining({ value: 630 }));
+	await expect
+		.poll(() => realtimeRecords(page))
+		.toContainEqual(expect.objectContaining({ value: 630 }));
 });
 
-test('live updates start for a page whose first subscription was refused', async ({ page }) => {
-	const evander = await seedUser('evander');
+test('live updates start for a page whose subscription keeps being refused at first', async ({
+	page
+}) => {
+	const alaric = await seedUser('alaric');
 	const account = await seedAccount({
 		name: 'Lakeside brokerage',
 		balanceGroup: AccountsBalanceGroupOptions.INVESTMENT,
 		balanceType: 'Brokerage',
-		owner: evander.id
+		owner: alaric.id
 	});
 	const security = await seedSecurity({
 		name: 'Lakeside index',
 		symbol: 'LKS',
-		owner: evander.id
+		owner: alaric.id
 	});
 	const trade = await seedTrade({
 		account: account.id,
-		owner: evander.id,
+		owner: alaric.id,
 		security: security.id,
 		date: new Date().toISOString(),
 		type: SecurityTransactionsTypeOptions.buy,
@@ -522,20 +526,23 @@ test('live updates start for a page whose first subscription was refused', async
 		amount: 100,
 		fees: 0
 	});
-	const evanderPB = await getUserPB(evander.email);
+	const alaricPB = await getUserPB(alaric.email);
 
 	await trackRealtime(page, 'securityTransactions/*');
-	let isFirstTradesSubscription = true;
+	const pageErrors: Error[] = [];
+	page.on('pageerror', (error) => pageErrors.push(error));
+	// The second refusal answers the connection that replaces the first one
+	let refusalsLeft = 2;
 	await page.route('**/api/realtime', async (route) => {
 		const isTrades = (route.request().postData() ?? '').includes('securityTransactions/*');
-		if (!isTrades || !isFirstTradesSubscription) return route.continue();
-		isFirstTradesSubscription = false;
+		if (!isTrades || refusalsLeft === 0) return route.continue();
+		refusalsLeft--;
 		await route.fulfill({ status: 500, json: { status: 500, message: 'Unavailable', data: {} } });
 	});
 	await page.goto('/');
 	await Promise.all([
-		waitForCatchUp(page, evander.id, 'accounts/*', 'accounts'),
-		signIn(page, evander.email)
+		waitForCatchUp(page, alaric.id, 'accounts/*', 'accounts'),
+		signIn(page, alaric.email)
 	]);
 	// The balance sheet subscribes to nothing of its own, so leaving it does not send the refused
 	// subscription again
@@ -544,7 +551,7 @@ test('live updates start for a page whose first subscription was refused', async
 
 	const caughtUp = waitForCatchUp(
 		page,
-		evander.id,
+		alaric.id,
 		'securityTransactions/*',
 		'securityTransactions'
 	);
@@ -556,38 +563,89 @@ test('live updates start for a page whose first subscription was refused', async
 	]);
 	await expect(page.getByRole('link', { name: 'Opening purchase' })).toBeVisible();
 
-	await evanderPB
+	await alaricPB
 		.collection('securityTransactions')
 		.update(trade.id, { description: 'Corrected purchase' });
 	await caughtUp;
 	await expect(page.getByRole('link', { name: 'Corrected purchase' })).toBeVisible();
 
-	await evanderPB
+	await alaricPB
 		.collection('securityTransactions')
 		.update(trade.id, { description: 'Final purchase' });
 	await expect(page.getByRole('link', { name: 'Final purchase' })).toBeVisible();
-	expect(await realtimeRecords(page)).toContainEqual(
-		expect.objectContaining({ description: 'Final purchase' })
-	);
+	await expect
+		.poll(() => realtimeRecords(page))
+		.toContainEqual(expect.objectContaining({ description: 'Final purchase' }));
+	expect(pageErrors).toEqual([]);
 });
 
-test('live updates belong to the next login when the user changes while they connect', async ({
+test('a refused subscription stops affecting live updates after leaving its page', async ({
 	page
 }) => {
-	const rosalind = await seedUser('rosalind');
-	const rosalindAccount = await seedAccount({
+	const evander = await seedUser('evander');
+	const account = await seedAccount({
+		name: 'Workshop savings',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Savings',
+		owner: evander.id
+	});
+	const balance = await seedAccountBalance({
+		account: account.id,
+		owner: evander.id,
+		asOf: new Date().toISOString(),
+		value: 830
+	});
+	const evanderPB = await getUserPB(evander.email);
+
+	await trackRealtime(page, 'accountBalances/*');
+	await page.route('**/api/realtime', async (route) => {
+		const isTrades = (route.request().postData() ?? '').includes('securityTransactions/*');
+		if (!isTrades) return route.continue();
+		await route.fulfill({ status: 500, json: { status: 500, message: 'Unavailable', data: {} } });
+	});
+	await page.goto('/');
+	await Promise.all([
+		waitForCatchUp(page, evander.id, 'accountBalances/*', 'latestAccountBalances'),
+		signIn(page, evander.email)
+	]);
+	await Promise.all([
+		page.waitForResponse(
+			(response) => response.url().endsWith('/api/realtime') && response.status() === 500
+		),
+		followSidebarLink(page, 'Trades')
+	]);
+
+	// The connection that had the refusal is replaced, and nothing asks for trades any more
+	const caughtUp = waitForCatchUp(page, evander.id, 'accountBalances/*', 'latestAccountBalances');
+	await followSidebarLink(page, 'The big picture');
+	await caughtUp;
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$830');
+
+	await evanderPB.collection('accountBalances').update(balance.id, { value: 945 });
+	await expect(netWorth).toContainText('$945');
+	await expect
+		.poll(() => realtimeRecords(page))
+		.toContainEqual(expect.objectContaining({ value: 945 }));
+});
+
+test('live updates stop at logout and start for the next login while still connecting', async ({
+	page
+}) => {
+	const ysolde = await seedUser('ysolde');
+	const ysoldeAccount = await seedAccount({
 		name: 'Pottery fund',
 		balanceGroup: AccountsBalanceGroupOptions.CASH,
 		balanceType: 'Savings',
-		owner: rosalind.id
+		owner: ysolde.id
 	});
-	const rosalindBalance = await seedAccountBalance({
-		account: rosalindAccount.id,
-		owner: rosalind.id,
+	const ysoldeBalance = await seedAccountBalance({
+		account: ysoldeAccount.id,
+		owner: ysolde.id,
 		asOf: new Date().toISOString(),
 		value: 7100
 	});
-	const rosalindPB = await getUserPB(rosalind.email);
+	const ysoldePB = await getUserPB(ysolde.email);
 	const lucian = await seedUser('lucian');
 	const lucianAccount = await seedAccount({
 		name: 'Sailing fund',
@@ -603,40 +661,51 @@ test('live updates belong to the next login when the user changes while they con
 	});
 	const lucianPB = await getUserPB(lucian.email);
 
-	// Rosalind's subscription only reaches the server once Lucian has logged in
+	// The server accepts Ysolde's subscription, but its answer never arrives
 	await trackRealtime(page, 'accountBalances/*');
-	let release = () => {};
-	const gate = new Promise<void>((resolve) => {
-		release = resolve;
+	let accept = () => {};
+	const accepted = new Promise<void>((resolve) => {
+		accept = resolve;
 	});
+	let isFirstSubscription = true;
 	await page.route('**/api/realtime', async (route) => {
-		if (route.request().method() === 'POST') await gate;
-		await route.continue();
+		if (route.request().method() !== 'POST' || !isFirstSubscription) return route.continue();
+		isFirstSubscription = false;
+		await route.fetch();
+		accept();
 	});
 	await page.goto('/');
-	await Promise.all([
-		page.waitForRequest(
-			(request) => request.url().endsWith('/api/realtime') && request.method() === 'POST'
-		),
-		signIn(page, rosalind.email)
-	]);
+	await signIn(page, ysolde.email);
+	await accepted;
 	const netWorth = page.getByRole('region', { name: 'Net worth' });
 	await expect(netWorth).toContainText('$7,100');
+	await ysoldePB.collection('accountBalances').update(ysoldeBalance.id, { value: 7200 });
+	await expect(netWorth).toContainText('$7,200');
+
+	// Logging out alone closes her connection
+	const isFirstConnectionClosed = () =>
+		page.evaluate(
+			() =>
+				(window as unknown as RealtimeWindow).__realtime.sources[0].readyState ===
+				EventSource.CLOSED
+		);
+	expect(await isFirstConnectionClosed()).toBe(false);
 	await logOut(page);
 	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
-	await signIn(page, lucian.email);
+	expect(await isFirstConnectionClosed()).toBe(true);
+	await ysoldePB.collection('accountBalances').update(ysoldeBalance.id, { value: 7300 });
+
+	await Promise.all([
+		waitForCatchUp(page, lucian.id, 'accountBalances/*', 'latestAccountBalances'),
+		signIn(page, lucian.email)
+	]);
 	await expect(netWorth).toContainText('$240');
 
-	const caughtUp = waitForCatchUp(page, lucian.id, 'accountBalances/*', 'latestAccountBalances');
-	release();
-	await lucianPB.collection('accountBalances').update(lucianBalance.id, { value: 350 });
-	await caughtUp;
-	await expect(netWorth).toContainText('$350');
-
-	await rosalindPB.collection('accountBalances').update(rosalindBalance.id, { value: 7200 });
+	// The server sends events in order, so any of hers would have arrived before his
+	await ysoldePB.collection('accountBalances').update(ysoldeBalance.id, { value: 7400 });
 	await lucianPB.collection('accountBalances').update(lucianBalance.id, { value: 460 });
 	await expect(netWorth).toContainText('$460');
-	const records = await realtimeRecords(page);
-	expect(records).toContainEqual(expect.objectContaining({ value: 460 }));
-	expect(records).not.toContainEqual(expect.objectContaining({ owner: rosalind.id }));
+	await expect
+		.poll(async () => (await realtimeRecords(page)).map(({ value }) => value))
+		.toEqual([7200, 460]);
 });

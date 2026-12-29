@@ -65,8 +65,8 @@ when the user changes, so a store never handles a user change itself. `src/lib/s
    fresh snapshot. Never upsert, merge, or read `e.record` into state. Deletes and cascades are handled
    for free — the removed rows are simply absent from the next snapshot.
 6. **Complete dispose.** `dispose()` calls `pb.unregisterRealtimeSync(sync)`, which supersedes any run in
-   flight and removes only that store's own listeners. Never unsubscribe a whole topic: another store, or
-   the next user's, may be watching it.
+   flight and removes only that store's own listeners. Another store, or the next user's, may be watching
+   the same topic.
 7. **`isLoading` covers only the first load.** It starts `true` and turns `false` on the guarded commit;
    invalidations refetch silently.
 
@@ -94,10 +94,11 @@ correctness.
 - **Saved session changes → the SDK replaces the connection.** Every renewal, login and logout does
   this, and the SDK gives up if that one attempt fails. `connectRealtime` joins the attempt and retries
   every 2 seconds while anyone is signed in.
-- **A connection that will never send everything → replaced after 2 seconds.** SDK 0.30.0 leaves three of
-  these behind: one that drops before its first subscription is answered, one that had a subscription
-  refused, and one still being set up when the user changed, which the server ties to the previous user.
-  `retryRealtime` replaces only that connection. A newer one is left alone, however slow it is.
+- **User changes, logout included → the connection is closed at once.** The server keeps sending it the
+  previous user's events, and SDK 0.30.0 does not replace a connection that is still being set up.
+- **A connection that dropped while being set up, or had a subscription refused → replaced after 2
+  seconds.** SDK 0.30.0 abandons both. `retryRealtime` replaces only that connection. A newer one is left
+  alone, however slow it is.
 - **`PB_CONNECT` stays subscribed for the life of the page**, signed out included. In SDK 0.30.0, a
   reconnect that finds no subscriptions never settles and blocks every later connection.
 - **`window` `online` while visible → mark every registered store stale and retry**, resetting
