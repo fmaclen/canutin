@@ -295,7 +295,7 @@
 	<Skeleton class="full-bleed h-[30vh] min-h-96" showSpinner />
 {:else if rows.length < 2}
 	<Empty class="full-bleed">{emptyMessage}</Empty>
-{:else if windowedRows.length < 2}
+{:else if windowedRows.length < 2 || !series.length}
 	<Empty class="full-bleed">{m.chart_period_empty()}</Empty>
 {:else}
 	<div
