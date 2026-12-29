@@ -159,7 +159,8 @@ jobs:
 
           mkdir app && cd app
           case "$ARCHIVE" in
-            *.zip) unzip -q "../dist/$ARCHIVE" ;;
+            # Git Bash has no unzip, but the tar that comes with Windows reads zip files.
+            *.zip) /c/Windows/System32/tar.exe -xf "../dist/$ARCHIVE" ;;
             *) tar -xzf "../dist/$ARCHIVE" ;;
           esac
 
