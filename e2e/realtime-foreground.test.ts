@@ -24,6 +24,7 @@ import {
 	seedAssetShare,
 	seedSecurity,
 	seedTrade,
+	seedTransaction,
 	seedUser
 } from './pocketbase.helpers';
 
@@ -87,6 +88,8 @@ async function followSidebarLink(page: Page, name: string) {
 		await expect(link).toBeVisible();
 	}
 	await link.click();
+	// On phones the sidebar slides away, and its links stay visible until it has
+	await expect(page.getByRole('dialog', { name: 'Sidebar' })).not.toBeVisible();
 }
 
 for (const signal of ['visibilitychange', 'online', 'reload']) {
@@ -499,87 +502,89 @@ test('live updates start after the connection drops while it is being set up', a
 		.toContainEqual(expect.objectContaining({ value: 630 }));
 });
 
-test('live updates start for a page whose subscription keeps being refused at first', async ({
-	page
-}) => {
-	const alaric = await seedUser('alaric');
-	const account = await seedAccount({
-		name: 'Lakeside brokerage',
-		balanceGroup: AccountsBalanceGroupOptions.INVESTMENT,
-		balanceType: 'Brokerage',
-		owner: alaric.id
+// A 404 means the server no longer knows the connection. After a 503 the connection still works.
+for (const status of [404, 503]) {
+	test(`live updates start for a page whose subscription is first refused with a ${status}`, async ({
+		page
+	}) => {
+		const alaric = await seedUser('alaric');
+		const account = await seedAccount({
+			name: 'Lakeside brokerage',
+			balanceGroup: AccountsBalanceGroupOptions.INVESTMENT,
+			balanceType: 'Brokerage',
+			owner: alaric.id
+		});
+		const security = await seedSecurity({
+			name: 'Lakeside index',
+			symbol: 'LKS',
+			owner: alaric.id
+		});
+		const trade = await seedTrade({
+			account: account.id,
+			owner: alaric.id,
+			security: security.id,
+			date: new Date().toISOString(),
+			type: SecurityTransactionsTypeOptions.buy,
+			description: 'Opening purchase',
+			quantity: 1,
+			price: 100,
+			amount: 100,
+			fees: 0
+		});
+		const alaricPB = await getUserPB(alaric.email);
+
+		await trackRealtime(page, 'securityTransactions/*');
+		const pageErrors: Error[] = [];
+		page.on('pageerror', (error) => pageErrors.push(error));
+		let refusalsLeft = 2;
+		await page.route('**/api/realtime', async (route) => {
+			const isTrades = (route.request().postData() ?? '').includes('securityTransactions/*');
+			if (!isTrades || refusalsLeft === 0) return route.continue();
+			refusalsLeft--;
+			await route.fulfill({ status, json: { status, message: 'Unavailable', data: {} } });
+		});
+		await page.goto('/');
+		await Promise.all([
+			waitForCatchUp(page, alaric.id, 'accounts/*', 'accounts'),
+			signIn(page, alaric.email)
+		]);
+		// The balance sheet subscribes to nothing of its own, so leaving it does not send the refused
+		// subscription again
+		await followSidebarLink(page, 'Balance sheet');
+		await expect(page.getByRole('link', { name: account.name, exact: true })).toBeVisible();
+
+		const caughtUp = waitForCatchUp(
+			page,
+			alaric.id,
+			'securityTransactions/*',
+			'securityTransactions'
+		);
+		await Promise.all([
+			page.waitForResponse(
+				(response) => response.url().endsWith('/api/realtime') && response.status() === status
+			),
+			followSidebarLink(page, 'Trades')
+		]);
+		await expect(page.getByRole('link', { name: 'Opening purchase' })).toBeVisible();
+
+		await alaricPB
+			.collection('securityTransactions')
+			.update(trade.id, { description: 'Corrected purchase' });
+		await caughtUp;
+		await expect(page.getByRole('link', { name: 'Corrected purchase' })).toBeVisible();
+
+		await alaricPB
+			.collection('securityTransactions')
+			.update(trade.id, { description: 'Final purchase' });
+		await expect(page.getByRole('link', { name: 'Final purchase' })).toBeVisible();
+		await expect
+			.poll(() => realtimeRecords(page))
+			.toContainEqual(expect.objectContaining({ description: 'Final purchase' }));
+		expect(pageErrors).toEqual([]);
 	});
-	const security = await seedSecurity({
-		name: 'Lakeside index',
-		symbol: 'LKS',
-		owner: alaric.id
-	});
-	const trade = await seedTrade({
-		account: account.id,
-		owner: alaric.id,
-		security: security.id,
-		date: new Date().toISOString(),
-		type: SecurityTransactionsTypeOptions.buy,
-		description: 'Opening purchase',
-		quantity: 1,
-		price: 100,
-		amount: 100,
-		fees: 0
-	});
-	const alaricPB = await getUserPB(alaric.email);
+}
 
-	await trackRealtime(page, 'securityTransactions/*');
-	const pageErrors: Error[] = [];
-	page.on('pageerror', (error) => pageErrors.push(error));
-	// The second refusal answers the connection that replaces the first one
-	let refusalsLeft = 2;
-	await page.route('**/api/realtime', async (route) => {
-		const isTrades = (route.request().postData() ?? '').includes('securityTransactions/*');
-		if (!isTrades || refusalsLeft === 0) return route.continue();
-		refusalsLeft--;
-		await route.fulfill({ status: 500, json: { status: 500, message: 'Unavailable', data: {} } });
-	});
-	await page.goto('/');
-	await Promise.all([
-		waitForCatchUp(page, alaric.id, 'accounts/*', 'accounts'),
-		signIn(page, alaric.email)
-	]);
-	// The balance sheet subscribes to nothing of its own, so leaving it does not send the refused
-	// subscription again
-	await followSidebarLink(page, 'Balance sheet');
-	await expect(page.getByRole('link', { name: account.name, exact: true })).toBeVisible();
-
-	const caughtUp = waitForCatchUp(
-		page,
-		alaric.id,
-		'securityTransactions/*',
-		'securityTransactions'
-	);
-	await Promise.all([
-		page.waitForResponse(
-			(response) => response.url().endsWith('/api/realtime') && response.status() === 500
-		),
-		followSidebarLink(page, 'Trades')
-	]);
-	await expect(page.getByRole('link', { name: 'Opening purchase' })).toBeVisible();
-
-	await alaricPB
-		.collection('securityTransactions')
-		.update(trade.id, { description: 'Corrected purchase' });
-	await caughtUp;
-	await expect(page.getByRole('link', { name: 'Corrected purchase' })).toBeVisible();
-
-	await alaricPB
-		.collection('securityTransactions')
-		.update(trade.id, { description: 'Final purchase' });
-	await expect(page.getByRole('link', { name: 'Final purchase' })).toBeVisible();
-	await expect
-		.poll(() => realtimeRecords(page))
-		.toContainEqual(expect.objectContaining({ description: 'Final purchase' }));
-	expect(pageErrors).toEqual([]);
-});
-
-test('a refused subscription stops affecting live updates after leaving its page', async ({
+test('a page whose subscription keeps being refused does not stop other live updates', async ({
 	page
 }) => {
 	const evander = await seedUser('evander');
@@ -601,32 +606,97 @@ test('a refused subscription stops affecting live updates after leaving its page
 	await page.route('**/api/realtime', async (route) => {
 		const isTrades = (route.request().postData() ?? '').includes('securityTransactions/*');
 		if (!isTrades) return route.continue();
-		await route.fulfill({ status: 500, json: { status: 500, message: 'Unavailable', data: {} } });
+		await route.fulfill({ status: 503, json: { status: 503, message: 'Unavailable', data: {} } });
 	});
 	await page.goto('/');
 	await Promise.all([
 		waitForCatchUp(page, evander.id, 'accountBalances/*', 'latestAccountBalances'),
 		signIn(page, evander.email)
 	]);
-	await Promise.all([
-		page.waitForResponse(
-			(response) => response.url().endsWith('/api/realtime') && response.status() === 500
-		),
-		followSidebarLink(page, 'Trades')
-	]);
+	// The balance sheet subscribes to nothing of its own, so leaving it sends no request and the second
+	// refusal is the app trying again
+	await followSidebarLink(page, 'Balance sheet');
+	await expect(page.getByRole('link', { name: account.name, exact: true })).toBeVisible();
+	let refusals = 0;
+	page.on('response', (response) => {
+		if (response.url().endsWith('/api/realtime') && response.status() === 503) refusals++;
+	});
+	await followSidebarLink(page, 'Trades');
+	await expect.poll(() => refusals).toBeGreaterThan(1);
+	await evanderPB.collection('accountBalances').update(balance.id, { value: 870 });
+	await expect
+		.poll(() => realtimeRecords(page))
+		.toContainEqual(expect.objectContaining({ value: 870 }));
 
-	// The connection that had the refusal is replaced, and nothing asks for trades any more
+	// Nothing asks for trades any more after leaving
 	const caughtUp = waitForCatchUp(page, evander.id, 'accountBalances/*', 'latestAccountBalances');
 	await followSidebarLink(page, 'The big picture');
 	await caughtUp;
 	const netWorth = page.getByRole('region', { name: 'Net worth' });
-	await expect(netWorth).toContainText('$830');
+	await expect(netWorth).toContainText('$870');
 
 	await evanderPB.collection('accountBalances').update(balance.id, { value: 945 });
 	await expect(netWorth).toContainText('$945');
 	await expect
 		.poll(() => realtimeRecords(page))
 		.toContainEqual(expect.objectContaining({ value: 945 }));
+});
+
+test('a refused subscription is dropped once the last page using it is left', async ({ page }) => {
+	const thessaly = await seedUser('thessaly');
+	const account = await seedAccount({
+		name: 'Orchard checking',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Checking',
+		owner: thessaly.id
+	});
+
+	await trackRealtime(page, 'transactions/*');
+	let isRefusing = false;
+	await page.route('**/api/realtime', async (route) => {
+		const isTransactions = (route.request().postData() ?? '').includes('"transactions/*"');
+		if (!isTransactions || !isRefusing) return route.continue();
+		isRefusing = false;
+		await route.fulfill({ status: 503, json: { status: 503, message: 'Unavailable', data: {} } });
+	});
+	await page.goto('/');
+	await Promise.all([
+		waitForCatchUp(page, thessaly.id, '"transactions/*"', 'latestAccountBalances'),
+		signIn(page, thessaly.email)
+	]);
+	const waitForDroppedTopic = () =>
+		page.waitForRequest(
+			(request) =>
+				request.url().endsWith('/api/realtime') &&
+				request.method() === 'POST' &&
+				!(request.postData() ?? '').includes('"transactions/*"')
+		);
+	await Promise.all([waitForDroppedTopic(), followSidebarLink(page, 'Balance sheet')]);
+
+	isRefusing = true;
+	await Promise.all([
+		page.waitForResponse(
+			(response) => response.url().endsWith('/api/realtime') && response.status() === 503
+		),
+		page.getByRole('link', { name: account.name, exact: true }).click()
+	]);
+
+	// The big picture asks for transactions too, before the account page stops
+	const caughtUp = waitForCatchUp(page, thessaly.id, '"transactions/*"', 'latestAccountBalances');
+	await followSidebarLink(page, 'The big picture');
+	await caughtUp;
+	await seedTransaction({
+		account: account.id,
+		owner: thessaly.id,
+		date: new Date().toISOString(),
+		description: 'Apple crates',
+		value: -35
+	});
+	await expect
+		.poll(() => realtimeRecords(page))
+		.toContainEqual(expect.objectContaining({ description: 'Apple crates' }));
+
+	await Promise.all([waitForDroppedTopic(), followSidebarLink(page, 'Balance sheet')]);
 });
 
 test('live updates stop at logout and start for the next login while still connecting', async ({

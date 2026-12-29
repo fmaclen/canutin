@@ -96,9 +96,10 @@ correctness.
   every 2 seconds while anyone is signed in.
 - **User changes, logout included → the connection is closed at once.** The server keeps sending it the
   previous user's events, and SDK 0.30.0 does not replace a connection that is still being set up.
-- **A connection that dropped while being set up, or had a subscription refused → replaced after 2
-  seconds.** SDK 0.30.0 abandons both. `retryRealtime` replaces only that connection. A newer one is left
-  alone, however slow it is.
+- **A connection that dropped while being set up → replaced after 2 seconds.** SDK 0.30.0 abandons it.
+- **A refused subscription → sent again every 2 seconds on the same connection**, then every store catches
+  up. The server refuses the whole request and keeps the topics it accepted before, so replacing the
+  connection would lose those. A 403 or 404 means the connection itself is no longer accepted: replace it.
 - **`PB_CONNECT` stays subscribed for the life of the page**, signed out included. In SDK 0.30.0, a
   reconnect that finds no subscriptions never settles and blocks every later connection.
 - **`window` `online` while visible → mark every registered store stale and retry**, resetting

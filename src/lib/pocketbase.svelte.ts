@@ -35,10 +35,7 @@ export class PocketBaseContext {
 		if (document.visibilityState !== 'visible') return;
 		// A suspended connection can miss events without reporting a disconnect, so even stores
 		// whose last fetch succeeded need a fresh snapshot when the user returns.
-		for (const sync of this._syncs.keys()) {
-			sync.markStale();
-			sync.retryNow();
-		}
+		this.catchUp();
 	};
 
 	constructor() {
@@ -74,7 +71,7 @@ export class PocketBaseContext {
 		realtime.onDisconnect = () => {
 			queueMicrotask(() => this.connectRealtime());
 			// It cancels that reconnect when the connection drops before its first subscription is answered
-			this.retryRealtime();
+			this.retryRealtime(null);
 		};
 		if (!browser) return;
 		window.addEventListener('online', this._retryTrigger);
@@ -100,12 +97,13 @@ export class PocketBaseContext {
 
 	unregisterRealtimeSync(sync: StaleSync) {
 		sync.cancel();
-		for (const unsubscribe of this._syncs.get(sync)?.unsubscribe ?? []) unsubscribe();
+		const unsubscribes = this._syncs.get(sync)?.unsubscribe ?? [];
 		this._syncs.delete(sync);
+		for (const unsubscribe of unsubscribes) unsubscribe();
 	}
 
-	// Removes only its own listener: when the app is rebuilt for the next user, their stores are
-	// already watching the same collections by the time the previous ones go away.
+	// Leaves the listeners of other stores alone: when the app is rebuilt for the next user, their
+	// stores are already watching the same collections by the time the previous ones go away.
 	private subscribe(collection: keyof CollectionResponses, sync: StaleSync) {
 		let isActive = true;
 		const subscription = this.authedClient.collection(collection).subscribe('*', () => {
@@ -114,20 +112,19 @@ export class PocketBaseContext {
 		subscription.catch((error) => {
 			if (isActive) this.handleSubscriptionError(error, 'realtime', `subscribe_${collection}`);
 			// Even when this store is gone, another may be relying on the same request
-			this.retryRealtime();
+			this.retryRealtime(error);
 		});
 		return () => {
 			isActive = false;
-			subscription
-				.then((unsubscribe) => unsubscribe())
-				.catch(() => {
-					// The SDK keeps the listener of a failed subscription and asks for it on every new
-					// connection. Only the whole topic can be removed, so leave it while a store needs it.
-					for (const { collections } of this._syncs.values())
-						if (collections.includes(collection)) return;
-					return this.authedClient.collection(collection).unsubscribe('*');
-				})
-				// Failing to stop listening loses nothing
+			// The SDK keeps the listener of a failed subscription, and only removes it with the whole topic
+			for (const { collections } of this._syncs.values()) {
+				if (!collections.includes(collection)) continue;
+				subscription.then((unsubscribe) => unsubscribe()).catch(() => {});
+				return;
+			}
+			this.authedClient
+				.collection(collection)
+				.unsubscribe('*')
 				.catch(() => {});
 		};
 	}
@@ -145,31 +142,48 @@ export class PocketBaseContext {
 		Promise.all([
 			// Replaces the listener left by a failed attempt
 			realtime.unsubscribe('PB_CONNECT'),
-			realtime.subscribe('PB_CONNECT', () => {
-				for (const sync of this._syncs.keys()) {
-					sync.markStale();
-					sync.retryNow();
-				}
-			})
+			realtime.subscribe('PB_CONNECT', () => this.catchUp())
 		]).catch((error) => {
 			logError('pocketbase', 'realtime_connect', error);
-			this.retryRealtime();
+			this.retryRealtime(error);
 		});
 	}
 
-	// Called when the current connection was lost or will never send everything it was asked for. Any
-	// other connection that is up by then is left alone, however slow it is.
-	private retryRealtime() {
+	// Called when the current connection was lost, or with the error when it had a subscription refused.
+	// Does nothing if another connection is up by then.
+	private retryRealtime(error: unknown) {
 		const { realtime } = this.authedClient;
 		const { clientId } = realtime;
 		clearTimeout(this._realtimeRetry);
 		this._realtimeRetry = setTimeout(() => {
 			if (this._syncs.size === 0) return;
-			if (!realtime.isConnected) this.connectRealtime();
-			// HACK: the SDK takes a refused subscription for sent and never repeats it on the same
-			// connection (pocketbase 0.30.0). Disconnecting makes `onDisconnect` open another.
-			else if (realtime.clientId === clientId) realtime['disconnect']();
+			if (!realtime.isConnected) return this.connectRealtime();
+			if (realtime.clientId !== clientId) return;
+			// HACK: the SDK takes a refused subscription for sent and has no public way to repeat it on the
+			// same connection or to open another (pocketbase 0.30.0)
+			if (error instanceof ClientResponseError && [403, 404].includes(error.status)) {
+				// The server no longer accepts this connection. `onDisconnect` opens another.
+				realtime['disconnect']();
+				return;
+			}
+			// Any other refusal leaves the connection sending everything it was asked for before
+			realtime['lastSentSubscriptions'] = [];
+			realtime['submitSubscriptions']().then(
+				() => this.catchUp(),
+				(error: unknown) => {
+					logError('pocketbase', 'realtime_resubscribe', error);
+					this.retryRealtime(error);
+				}
+			);
 		}, REALTIME_RETRY_MS);
+	}
+
+	// Events are never replayed, so once they start again every store may have missed some
+	private catchUp() {
+		for (const sync of this._syncs.keys()) {
+			sync.markStale();
+			sync.retryNow();
+		}
 	}
 
 	// Storage wiped wholesale, by clearing site data for instance, takes the token without the SDK
