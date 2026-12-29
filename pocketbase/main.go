@@ -92,6 +92,18 @@ func main() {
 		registerPlaid(e.App)
 		registerTelemetry(e.App)
 
+		// Only record lists are compressed. A compressed size leaks how much of a secret matches
+		// text an attacker controls, so auth, file-token and Plaid responses stay plain, as do
+		// superuser lists, which include hidden fields such as Plaid access tokens. Realtime and
+		// files gain nothing from it.
+		gzipLists := apis.GzipWithConfig(apis.GzipConfig{Level: 1, MinLength: 1024})
+		e.Router.BindFunc(func(re *core.RequestEvent) error {
+			if re.Request.Pattern != "GET /api/collections/{collection}/records" || re.HasSuperuserAuth() {
+				return re.Next()
+			}
+			return gzipLists.Func(re)
+		})
+
 		e.Router.GET("/api/setup-status", func(re *core.RequestEvent) error {
 			superusers, err := e.App.FindAllRecords("_superusers")
 			if err != nil {
