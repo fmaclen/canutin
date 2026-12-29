@@ -11,7 +11,7 @@ Before handing work off (see [commits-and-prs.md](../commits-and-prs/SKILL.md)),
 
 ## Local Servers
 
-Manual checks use `bun run build` followed by `bun run preview`. `bun run dev` starts PocketBase and Vite for hot reload. Playwright builds the frontend and starts its own PocketBase on `PB_PORT`. Server ownership, test-port preparation, and start commands: see [local-servers](../local-servers/SKILL.md).
+Manual checks use `bun run preview`, which builds the standalone executable and runs it. Playwright does the same with its own server on `PB_PORT`. `bun run dev` starts PocketBase and Vite for hot reload. Server ownership, test-port preparation, and start commands: see [local-servers](../local-servers/SKILL.md).
 
 ## Quality Check
 

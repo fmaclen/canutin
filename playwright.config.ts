@@ -33,8 +33,10 @@ export default defineConfig({
 			reuseExistingServer: true
 		},
 		{
-			command: 'bun run build && bun run preview',
+			command: 'bun run preview',
 			port: PB_PORT,
+			// Compiling the executable without a Go cache takes longer than the default minute
+			timeout: 180_000,
 			reuseExistingServer: false,
 			// The Plaid values come last on purpose: they must beat whatever credentials the
 			// developer's .env holds so a test can never reach a real Plaid environment.

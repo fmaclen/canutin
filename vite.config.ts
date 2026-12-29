@@ -14,8 +14,7 @@ if (existsSync(envFile)) process.loadEnvFile(envFile);
 export default defineConfig({
 	envPrefix: ['VITE_', 'PUBLIC_PLAYWRIGHT_TESTING'],
 	define: {
-		// The Docker build checks out the commit before semantic-release bumps package.json,
-		// so the release workflow passes the published version through APP_VERSION.
+		// Release builds pass the version they publish; other builds use the one in package.json.
 		__APP_VERSION__: JSON.stringify(process.env.APP_VERSION || pkg.version)
 	},
 	plugins: [

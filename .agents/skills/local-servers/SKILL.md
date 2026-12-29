@@ -17,8 +17,7 @@ Read ports from the checkout's generated `.env`, as described in [setup](../setu
 
 ```bash
 bun run dev       # PocketBase plus Vite with hot reload and an API/admin proxy
-bun run build     # Static frontend in build/
-bun run preview   # PocketBase serving the built frontend
+bun run preview   # Builds the standalone executable and runs it on the dev database
 bun run pb        # PocketBase with schema type generation and demo enabled
 bun run pb:reset  # Wipe the PocketBase dev database
 ```
@@ -29,7 +28,6 @@ bun run pb:reset  # Wipe the PocketBase dev database
 
 ```bash
 set -a; source .env; set +a
-bun run build
 bun run preview &
 dev-link "$PB_PORT"
 ```

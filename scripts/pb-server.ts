@@ -9,6 +9,7 @@ import path from 'node:path';
 const projectRoot = process.cwd();
 const pbDir = path.join(projectRoot, 'pocketbase');
 const migrationsDir = path.join(pbDir, 'pb_migrations');
+const dataDir = path.join(pbDir, 'pb_data');
 const TYPEGEN_OUT = path.join(projectRoot, 'src', 'lib', 'pocketbase.schema.ts');
 
 function log(msg: string) {
@@ -117,7 +118,7 @@ async function startPocketBase(binPath: string) {
 	const httpAddr = `${host}:${port}`;
 
 	log(`Starting PocketBase server on http://${httpAddr}...`);
-	const child = spawn(binPath, ['serve', '--http', httpAddr], {
+	const child = spawn(binPath, ['serve', '--http', httpAddr, '--dir', dataDir], {
 		stdio: 'inherit',
 		cwd: pbDir
 	});
@@ -142,7 +143,7 @@ async function startPocketBase(binPath: string) {
 
 function runMigrations(binPath: string) {
 	log('Running database migrations...');
-	const res = spawnSync(binPath, ['migrate', 'up'], {
+	const res = spawnSync(binPath, ['migrate', 'up', '--dir', dataDir], {
 		cwd: pbDir,
 		encoding: 'utf8'
 	});
@@ -157,7 +158,7 @@ async function upsertSuperuser(binPath: string) {
 	const password = process.env.PB_SUPERUSER_PASSWORD || '123qweasdzxc';
 
 	log('Ensuring superuser account exists (idempotent upsert)...');
-	const res = spawnSync(binPath, ['superuser', 'upsert', email, password], {
+	const res = spawnSync(binPath, ['superuser', 'upsert', email, password, '--dir', dataDir], {
 		cwd: pbDir,
 		encoding: 'utf8'
 	});
@@ -235,7 +236,10 @@ const isDev = process.env.IS_DEV === 'true';
 (async () => {
 	try {
 		log(`Host: ${os.platform()} ${os.arch()}`);
-		const binPath = await ensurePocketBase();
+		// Outside development, run the packaged executable that `build:binary` leaves at the root
+		const binPath = isDev
+			? await ensurePocketBase()
+			: path.join(projectRoot, process.platform === 'win32' ? 'canutin.exe' : 'canutin');
 		runMigrations(binPath);
 		await upsertSuperuser(binPath);
 		await startPocketBase(binPath);

@@ -7,7 +7,7 @@ description: PocketBase backend - schema, Go hooks, admin API, dev credentials, 
 
 ## Overview
 
-Backend runtime and database for canutin. Custom Go hooks extend PocketBase with balance-calculation logic and custom API routes. A single binary serves the static frontend, API, realtime, and admin UI. `--publicDir` defaults to `../build` relative to the PocketBase working directory. Application deep links fall back to `index.html`; API/admin paths and missing assets do not.
+Backend runtime and database for canutin. Custom Go hooks extend PocketBase with balance-calculation logic and custom API routes. A single binary serves the static frontend, API, realtime, and admin UI. Development builds read the frontend and migrations from the checkout; the shipped executable embeds both (see [deployment](../deployment/SKILL.md#build)). Application deep links fall back to `index.html`; API/admin paths and missing assets do not.
 
 ## Dev Environment
 
@@ -87,7 +87,7 @@ Pattern for new hooks:
 
 - **Never** write migration files by hand
 - Migrations are auto-generated via the admin API (`POST /api/collections`, `PATCH /api/collections/<id>`) because `Automigrate: true` is set with `TemplateLangJS` — see [pb-migrate.md](../pb-migrate/SKILL.md)
-- Migrations land in `pocketbase/pb_migrations/` as JS files
+- Migrations land in `pocketbase/pb_migrations/` as JS files. Only the development server writes them, and their file names are how databases know what is applied, so never rename one that has shipped
 
 ## Anti-patterns
 

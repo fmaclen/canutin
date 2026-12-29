@@ -3,7 +3,7 @@ name: pb-migrate
 description: Create or modify PocketBase collections programmatically via the collections API, generating JS migration files automatically. Use this skill when the user asks to create collections, add fields, or change API rules on PocketBase.
 ---
 
-Generate PocketBase schema changes programmatically through the live collections API. The running PocketBase server has `Automigrate: true` with `TemplateLangJS`, so every collection create/update/delete request automatically writes a `.js` migration file to `pocketbase/pb_migrations/`.
+Generate PocketBase schema changes programmatically through the live collections API. The development server (`bun run pb`) has `Automigrate: true` with `TemplateLangJS`, so every collection create/update/delete request automatically writes a `.js` migration file to `pocketbase/pb_migrations/`.
 
 ## Prerequisites
 
@@ -23,7 +23,7 @@ export PB_URL="http://127.0.0.1:$PB_PORT"
 2. Send the schema change to `/api/collections` with that token
 3. PocketBase writes a `.js` migration file to `pocketbase/pb_migrations/` for the change
 
-The key insight: the `migratecmd` plugin in `pocketbase/main.go` writes JS migrations (not Go) via `TemplateLangJS`, and the automigrate hooks fire on the collection **request** endpoints. Any HTTP client will do — what matters is that the change travels over `/api/collections`, because a schema edit made any other way generates no migration file.
+The key insight: the `migratecmd` plugin in `pocketbase/files_dev.go` writes JS migrations (not Go) via `TemplateLangJS`, and the automigrate hooks fire on the collection **request** endpoints. Any HTTP client will do — what matters is that the change travels over `/api/collections`, because a schema edit made any other way generates no migration file.
 
 ## Authentication
 

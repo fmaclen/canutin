@@ -27,7 +27,7 @@ bun run test -- e2e/file.test.ts     # Single file - desktop and mobile in one r
 bun run test -- -g 'test name'       # By name pattern
 ```
 
-Playwright builds the static app and starts PocketBase on `PB_PORT`. Browser pages and test helpers use that same origin. Server ownership and test-port preparation live in [local-servers](../local-servers/SKILL.md).
+Playwright builds the standalone executable and starts it on `PB_PORT`, so specs run against what ships. Browser pages and test helpers use that same origin. Server ownership and test-port preparation live in [local-servers](../local-servers/SKILL.md).
 
 ## E2E
 

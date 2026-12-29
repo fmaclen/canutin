@@ -16,11 +16,8 @@ import (
 	"time"
 
 	validation "github.com/pocketbase/ozzo-validation/v4"
-	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/plugins/jsvm"
-	"github.com/pocketbase/pocketbase/plugins/migratecmd"
 )
 
 func deleteCurrencyExchangeRates(e *core.RecordEvent) error {
@@ -48,19 +45,11 @@ func deleteCurrencyExchangeRates(e *core.RecordEvent) error {
 }
 
 func main() {
-	app := pocketbase.New()
-	var publicDir string
-	app.RootCmd.PersistentFlags().StringVar(&publicDir, "publicDir", "../build", "Directory containing the built frontend")
-
-	jsvm.MustRegister(app, jsvm.Config{
-		MigrationsDir: "pb_migrations",
-	})
-
-	migratecmd.MustRegister(app, app.RootCmd, migratecmd.Config{
-		Automigrate:  true,
-		TemplateLang: migratecmd.TemplateLangJS,
-		Dir:          "pb_migrations",
-	})
+	app, frontend, err := newApp()
+	if err != nil {
+		log.Fatalf("[server] failed to initialize: %v", err)
+	}
+	app.RootCmd.Version = appVersion
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -121,7 +110,7 @@ func main() {
 			return re.JSON(200, map[string]bool{"ready": ready})
 		})
 
-		// The runtime image has no system MIME table, and Go does not know this type on its own.
+		// Go does not know this type on its own, and the host may have no system MIME table.
 		if err := mime.AddExtensionType(".webmanifest", "application/manifest+json"); err != nil {
 			return fmt.Errorf("register web manifest type: %w", err)
 		}
@@ -139,7 +128,7 @@ func main() {
 				re.Response.Header().Set("Cache-Control", "no-cache")
 			}
 			fallback := path.Ext(requestPath) == "" && !strings.HasPrefix(requestPath, "/_app/")
-			if err := apis.Static(os.DirFS(publicDir), fallback)(re); err != nil {
+			if err := apis.Static(frontend, fallback)(re); err != nil {
 				re.Response.Header().Set("Cache-Control", "no-cache")
 				return err
 			}

@@ -10,7 +10,7 @@ Canutin can pull balances and transactions from your bank through [Plaid](https:
 
 ## Configure Canutin
 
-Set three environment variables on the `pocketbase` service. If you followed the self-hosting setup in the [README](../README.md), create a `.env` file next to your `docker-compose.yml`:
+Canutin reads three environment variables. Create a `.env` file next to the `canutin` executable:
 
 ```dotenv
 PLAID_CLIENT_ID=<your-client-id>
@@ -18,11 +18,27 @@ PLAID_SECRET=<your-secret>
 PLAID_ENV=production
 ```
 
-`PLAID_ENV` must be exactly `sandbox` or `production` and has no default. Restart the containers after changing it:
+`PLAID_ENV` must be exactly `sandbox` or `production` and has no default. The file holds your Plaid secret, so keep it readable only by you: `chmod 600 .env`.
 
-```bash
-docker compose up -d
-```
+Restart Canutin after changing it:
+
+- **Linux or macOS:** Canutin does not read `.env` by itself, so load it in the terminal first:
+
+  ```bash
+  set -a; . ./.env; set +a
+  ./canutin serve
+  ```
+
+  If you use the systemd service from [Self-hosting](self-hosting.md#running-in-the-background), run `sudo systemctl restart canutin` instead.
+
+- **Windows:** set the values in PowerShell instead of a file, then start Canutin from the same window:
+
+  ```powershell
+  $env:PLAID_CLIENT_ID = '<your-client-id>'
+  $env:PLAID_SECRET = '<your-secret>'
+  $env:PLAID_ENV = 'production'
+  .\canutin.exe serve
+  ```
 
 No webhooks or redirect URIs need to be configured on the Plaid side. Bank logins happen inside Plaid's own widget, and Canutin never sees your bank password.
 
@@ -40,5 +56,5 @@ The same page lets you unlink an institution. If a bank requires you to sign in 
 
 ## Troubleshooting
 
-- Every Plaid action fails and the server responds with `plaid_not_configured`: one of the three environment variables is missing or `PLAID_ENV` has a value other than `sandbox` or `production`. Fix the `.env` file and restart.
+- Every Plaid action fails and the server responds with `plaid_not_configured`: one of the three environment variables is missing or `PLAID_ENV` has a value other than `sandbox` or `production`. Fix the value and restart Canutin as described above.
 - A connection stops syncing: check **Settings → Linked institutions**. Banks periodically expire access, and the connection will show **Reconnect** when that happens. Connections needing reauthorization are skipped by the nightly sync until you reconnect them.
