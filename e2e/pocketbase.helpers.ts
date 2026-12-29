@@ -170,13 +170,14 @@ export async function seedAccount(accountInput: {
 }
 
 export async function seedAccountBalance(accountBalanceInput: {
+	id?: AccountBalancesRecord['id'];
 	account: AccountBalancesRecord['account'];
 	owner: AccountBalancesRecord['owner'];
 	asOf: AccountBalancesRecord['asOf'];
 	value?: AccountBalancesRecord['value'];
 }) {
 	const pb = await getAdminPB();
-	return await pb.collection('accountBalances').create(accountBalanceInput);
+	return await pb.collection('accountBalances').create(accountBalanceInput, { requestKey: null });
 }
 
 export async function seedExchangeRate(exchangeRateInput: {

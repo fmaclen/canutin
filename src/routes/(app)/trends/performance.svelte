@@ -2,56 +2,34 @@
 	import { UTCDate } from '@date-fns/utc';
 	import { endOfDay, startOfYear, sub } from 'date-fns';
 
-	import {
-		advanceTrendSecurityValue,
-		type TrendSecurityBalance,
-		type TrendSecurityValueState
-	} from '$lib/balance-series';
 	import { formatCurrency } from '$lib/components/currency';
 	import Empty from '$lib/components/empty.svelte';
 	import { Skeleton } from '$lib/components/ui/skeleton/index';
 	import * as Table from '$lib/components/ui/table/index';
 	import * as Tooltip from '$lib/components/ui/tooltip/index.js';
-	import { getExchangeRatesContext } from '$lib/exchange-rates.svelte';
 	import { getFormattingLocale } from '$lib/interface-preferences.svelte';
 	import { m } from '$lib/paraglide/messages';
-	import type {
-		AccountBalancesResponse,
-		AccountsResponse,
-		AssetBalancesResponse,
-		AssetsResponse
-	} from '$lib/pocketbase.schema';
+	import type { AccountsResponse, AssetsResponse } from '$lib/pocketbase.schema';
 
-	import { findEarliestBalanceDate, type BalanceGroup, type PreparedTrendMaps } from './trends';
+	import { createTrendWalker, type TrendGroupKey as GroupKey, type TrendSource } from './trends';
 
 	let {
 		isLoading,
-		prepared,
-		fullHistoryPrepared,
+		sources,
 		rawAccounts,
-		rawAssets,
-		rawFullHistoryAccountBalances,
-		rawFullHistorySecurityBalances,
-		rawFullHistoryAssetBalances
+		rawAssets
 	}: {
 		isLoading: boolean;
-		prepared: PreparedTrendMaps;
-		fullHistoryPrepared: PreparedTrendMaps;
+		sources: TrendSource[];
 		rawAccounts: AccountsResponse[];
 		rawAssets: AssetsResponse[];
-		rawFullHistoryAccountBalances: AccountBalancesResponse[];
-		rawFullHistorySecurityBalances: TrendSecurityBalance[];
-		rawFullHistoryAssetBalances: AssetBalancesResponse[];
 	} = $props();
 
-	const fx = getExchangeRatesContext();
 	const isEmpty = $derived(!rawAccounts.length && !rawAssets.length);
 
-	type GroupKey = 'net' | 'cash' | 'debt' | 'investment' | 'other';
 	// NOTE: trends hides the converted-amount indicator (page-scoped FX rule), so only the
 	// unconvertible warning is tracked per group; the converted values themselves are unchanged.
 	type FxFlags = { isUnconverted: boolean };
-	type Totals = Record<GroupKey, number> & { fx: Record<GroupKey, FxFlags> };
 
 	function freshTotals() {
 		return {
@@ -70,44 +48,24 @@
 		};
 	}
 
-	function convertSnapshot<T extends { asOf: string }>(
-		balances: T[],
-		index: number,
-		rawValue: (balance: T) => number,
-		currency: string,
-		terminatedAt: string | undefined,
-		datePoint: Date
-	) {
-		if (index < 0 || (terminatedAt && datePoint >= new Date(terminatedAt))) {
-			return { value: 0, isConverted: false, isUnconverted: false };
-		}
-		const balance = balances[index];
-		return fx.convert(rawValue(balance), currency, balance.asOf);
-	}
-
-	function accumulateGroup(
-		totals: Totals,
-		group: BalanceGroup,
-		value: number,
-		conversion: FxFlags
-	) {
-		const key =
-			group === 'CASH'
-				? 'cash'
-				: group === 'DEBT'
-					? 'debt'
-					: group === 'INVESTMENT'
-						? 'investment'
-						: 'other';
-		if (!conversion.isUnconverted) {
-			totals[key] += value;
-			totals.net += value;
-		}
-		for (const groupKey of [key, 'net'] as const) {
-			totals.fx[groupKey] = {
-				isUnconverted: totals.fx[groupKey].isUnconverted || conversion.isUnconverted
-			};
-		}
+	// Returns a function giving the totals at a moment. Call it with ascending dates.
+	function createTotalsReader() {
+		const visitSources = createTrendWalker(sources);
+		return (date: Date) => {
+			const totals = freshTotals();
+			visitSources(
+				date.getTime(),
+				date.getTime(),
+				endOfDay(new UTCDate(date)).getTime(),
+				(source, value, isUnconverted) => {
+					for (const key of [source.group, 'net'] as const) {
+						if (isUnconverted) totals.fx[key].isUnconverted = true;
+						else totals[key] += value;
+					}
+				}
+			);
+			return totals;
+		};
 	}
 
 	function combineFx(a: FxFlags, b: FxFlags) {
@@ -147,103 +105,6 @@
 		return (currentAbs - previousAbs) / previousAbs;
 	}
 
-	function computeTotals(maps: PreparedTrendMaps, anchorDates: Date[]) {
-		const {
-			accountBalancesByAccountId,
-			securityBalancesByAccountSecurity,
-			assetBalancesByAssetId,
-			accountById,
-			assetById,
-			securityCurrencyById
-		} = maps;
-		const ascendingDates = [...anchorDates].sort((a, b) => a.getTime() - b.getTime());
-		const indexByTime = new Map(
-			ascendingDates.map((date, index) => [date.getTime(), index] as const)
-		);
-		const totalsAscending = ascendingDates.map(() => freshTotals());
-
-		for (const [accountId, balances] of accountBalancesByAccountId) {
-			const meta = accountById.get(accountId);
-			if (!meta) continue;
-			let pointer = -1;
-			for (let dateIndex = 0; dateIndex < ascendingDates.length; dateIndex++) {
-				const datePoint = ascendingDates[dateIndex];
-				while (pointer + 1 < balances.length && new Date(balances[pointer + 1].asOf) <= datePoint)
-					pointer++;
-				const conversion = convertSnapshot(
-					balances,
-					pointer,
-					(balance) => balance.value ?? 0,
-					meta.currency,
-					meta.closed,
-					datePoint
-				);
-				accumulateGroup(
-					totalsAscending[dateIndex],
-					meta.balanceGroup as BalanceGroup,
-					conversion.value,
-					conversion
-				);
-			}
-		}
-		for (const balances of securityBalancesByAccountSecurity.values()) {
-			const accountId = balances[0]?.account;
-			const meta = accountId ? accountById.get(accountId) : null;
-			if (!meta) continue;
-			const securityValueState = {
-				index: -1,
-				lastKnownValue: null,
-				soldOut: false
-			} satisfies TrendSecurityValueState;
-			for (let dateIndex = 0; dateIndex < ascendingDates.length; dateIndex++) {
-				const datePoint = ascendingDates[dateIndex];
-				if (meta.closed && datePoint >= new Date(meta.closed)) continue;
-				const rawValue = advanceTrendSecurityValue(balances, datePoint, securityValueState);
-				if (rawValue === null) continue;
-				// NOTE: securities load from a different context than these balances, so their currency
-				// map can briefly lag; fall back to the account's currency so all-USD data stays
-				// unconverted instead of flashing an FX indicator during that window.
-				const conversion = fx.convert(
-					rawValue,
-					securityCurrencyById.get(balances[0].security) ?? meta.currency,
-					balances[securityValueState.index].asOf
-				);
-				accumulateGroup(
-					totalsAscending[dateIndex],
-					meta.balanceGroup as BalanceGroup,
-					conversion.value,
-					conversion
-				);
-			}
-		}
-		for (const [assetId, balances] of assetBalancesByAssetId) {
-			const meta = assetById.get(assetId);
-			if (!meta) continue;
-			let pointer = -1;
-			for (let dateIndex = 0; dateIndex < ascendingDates.length; dateIndex++) {
-				const datePoint = ascendingDates[dateIndex];
-				while (pointer + 1 < balances.length && new Date(balances[pointer + 1].asOf) <= datePoint)
-					pointer++;
-				const conversion = convertSnapshot(
-					balances,
-					pointer,
-					(balance) => balance.marketValue ?? 0,
-					meta.currency,
-					meta.sold,
-					datePoint
-				);
-				accumulateGroup(
-					totalsAscending[dateIndex],
-					meta.balanceGroup as BalanceGroup,
-					conversion.value,
-					conversion
-				);
-			}
-		}
-
-		return anchorDates.map((date) => totalsAscending[indexByTime.get(date.getTime())!]);
-	}
-
 	const rowLabels = {
 		net: m.trends_series_net_label(),
 		cash: m.trends_series_cash_label(),
@@ -262,93 +123,83 @@
 			const anchorDate = sub(new UTCDate(), periodDef.offset);
 			return endOfDay(anchorDate);
 		});
-		const totals = computeTotals(prepared, [...anchorDates, now]);
-		const current = totals[totals.length - 1];
-
-		const allTimes = [
-			...rawFullHistoryAccountBalances.map((balance) => new Date(balance.asOf).getTime()),
-			...rawFullHistorySecurityBalances.map((balance) => new Date(balance.asOf).getTime()),
-			...rawFullHistoryAssetBalances.map((balance) => new Date(balance.asOf).getTime())
-		];
-		const uniqueAscendingTimes = Array.from(new Set(allTimes)).sort((a, b) => a - b);
-		const totalsAll = computeTotals(
-			fullHistoryPrepared,
-			uniqueAscendingTimes.map((timestamp) => new Date(timestamp))
+		// Anchors are not in date order (year to date can fall on either side of six months)
+		const totalsAt = createTotalsReader();
+		const totalsByTime = new Map(
+			[...anchorDates, now]
+				.toSorted((a, b) => a.getTime() - b.getTime())
+				.map((date) => [date.getTime(), totalsAt(date)] as const)
 		);
+		const totals = anchorDates.map((date) => totalsByTime.get(date.getTime())!);
+		const current = totalsByTime.get(now.getTime())!;
+
+		// MAX compares each group with its first value that is not zero, so the walk stops as soon as
+		// every group has one
+		const uniqueAscendingTimes = Array.from(
+			new Set(sources.flatMap((source) => source.steps.map((step) => step.time)))
+		).sort((a, b) => a - b);
+		const baselineTotalsAt = createTotalsReader();
 		const baseline = freshTotals();
-		const baselineFilled: Record<GroupKey, boolean> = {
-			net: false,
-			cash: false,
-			debt: false,
-			investment: false,
-			other: false
-		};
-		for (const row of totalsAll) {
-			for (const key of Object.keys(baselineFilled) as GroupKey[]) {
-				if (baselineFilled[key] || row[key] === 0) continue;
+		// Only net and the groups in use have a value to wait for
+		let pendingKeys: GroupKey[] = ['net', ...new Set(sources.map((source) => source.group))];
+		for (const time of uniqueAscendingTimes) {
+			const row = baselineTotalsAt(new Date(time));
+			pendingKeys = pendingKeys.filter((key) => {
+				if (row[key] === 0) return true;
 				baseline[key] = row[key];
 				baseline.fx[key] = row.fx[key];
-				baselineFilled[key] = true;
-			}
-			if (Object.values(baselineFilled).every(Boolean)) break;
+				return false;
+			});
+			if (!pendingKeys.length) break;
 		}
 
-		const fullHistoryCurrent = computeTotals(fullHistoryPrepared, [now])[0];
-		const fullHistoryEarliest = findEarliestBalanceDate(
-			rawFullHistoryAccountBalances,
-			rawFullHistorySecurityBalances,
-			rawFullHistoryAssetBalances
-		);
 		let boundedColumnIndex = 0;
 		const columns = periods.map((periodDef) => {
 			if (periodDef.offset.max) {
 				return {
 					key: periodDef.key,
 					label: periodDef.label,
-					at: fullHistoryEarliest ? new Date(fullHistoryEarliest) : now,
 					values: {
 						net: {
-							pct: percentChange(fullHistoryCurrent.net, baseline.net),
-							cur: fullHistoryCurrent.net,
+							pct: percentChange(current.net, baseline.net),
+							cur: current.net,
 							prev: baseline.net,
-							fx: combineFx(fullHistoryCurrent.fx.net, baseline.fx.net)
+							fx: combineFx(current.fx.net, baseline.fx.net)
 						},
 						cash: {
-							pct: percentChange(fullHistoryCurrent.cash, baseline.cash),
-							cur: fullHistoryCurrent.cash,
+							pct: percentChange(current.cash, baseline.cash),
+							cur: current.cash,
 							prev: baseline.cash,
-							fx: combineFx(fullHistoryCurrent.fx.cash, baseline.fx.cash)
+							fx: combineFx(current.fx.cash, baseline.fx.cash)
 						},
 						debt: {
-							pct: percentChangeDebtMagnitude(fullHistoryCurrent.debt, baseline.debt),
-							cur: fullHistoryCurrent.debt,
+							pct: percentChangeDebtMagnitude(current.debt, baseline.debt),
+							cur: current.debt,
 							prev: baseline.debt,
-							fx: combineFx(fullHistoryCurrent.fx.debt, baseline.fx.debt)
+							fx: combineFx(current.fx.debt, baseline.fx.debt)
 						},
 						investment: {
-							pct: percentChange(fullHistoryCurrent.investment, baseline.investment),
-							cur: fullHistoryCurrent.investment,
+							pct: percentChange(current.investment, baseline.investment),
+							cur: current.investment,
 							prev: baseline.investment,
-							fx: combineFx(fullHistoryCurrent.fx.investment, baseline.fx.investment)
+							fx: combineFx(current.fx.investment, baseline.fx.investment)
 						},
 						other: {
-							pct: percentChange(fullHistoryCurrent.other, baseline.other),
-							cur: fullHistoryCurrent.other,
+							pct: percentChange(current.other, baseline.other),
+							cur: current.other,
 							prev: baseline.other,
-							fx: combineFx(fullHistoryCurrent.fx.other, baseline.fx.other)
+							fx: combineFx(current.fx.other, baseline.fx.other)
 						}
 					}
 				};
 			}
 
 			const previousTotals = totals[boundedColumnIndex];
-			const at = anchorDates[boundedColumnIndex];
 			boundedColumnIndex++;
 
 			return {
 				key: periodDef.key,
 				label: periodDef.label,
-				at,
 				values: {
 					net: {
 						pct: percentChange(current.net, previousTotals.net),
