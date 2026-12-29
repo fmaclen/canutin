@@ -14,7 +14,7 @@
 	import { getPocketBaseContext } from '$lib/pocketbase.svelte';
 
 	const pb = getPocketBaseContext();
-	const agentAccessUrl = $derived(`${pb.backendUrl}/api/canutin/skill`);
+	const agentAccessUrl = $derived(pb.authedClient.buildURL('/api/canutin/skill'));
 
 	let copied = $state(false);
 

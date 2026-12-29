@@ -13,13 +13,16 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   version:
     name: Run semantic release
     runs-on: ubuntu-latest
     outputs:
       new_release_published: ${{ steps.semantic.outputs.new_release_published }}
-      new_release_version: ${{ steps.semantic.outputs.new_release_version }}
+      new_release_version: ${{ steps.semantic.outputs.new_release_version || '0.0.0-test' }}
 
     permissions:
       contents: write
@@ -66,43 +69,150 @@ jobs:
             echo "new_release_published=false" >> $GITHUB_OUTPUT
           fi
 
-  docker:
-    name: Build & publish Docker image
+  # Cross-compiles every download from one commit. A manual run also gets this far,
+  # so a feature branch can test its downloads without publishing them.
+  binaries:
+    name: Build executables
     needs: version
-    if: needs.version.outputs.new_release_published == 'true'
+    if: needs.version.outputs.new_release_published == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-
-    permissions:
-      contents: read
-      packages: write
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@v3
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          registry: ghcr.io
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          go-version: '1.27'
+          cache-dependency-path: pocketbase/go.sum
 
-      - name: Build and push
-        uses: docker/build-push-action@v6
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          context: .
-          push: true
-          platforms: linux/amd64,linux/arm64
-          build-args: |
-            APP_VERSION=${{ needs.version.outputs.new_release_version }}
-          tags: |
-            ghcr.io/${{ github.repository }}:${{ github.ref_name == 'master' && 'latest' || 'next' }}
-            ghcr.io/${{ github.repository }}:${{ needs.version.outputs.new_release_version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build and package
+        env:
+          APP_VERSION: ${{ needs.version.outputs.new_release_version }}
+        run: |
+          mkdir dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            export GOOS=${target%/*} GOARCH=${target#*/}
+            rm -f canutin canutin.exe
+            bun run build:binary
+            if [ "$GOOS" = windows ]; then
+              zip -j "dist/canutin-$GOOS-$GOARCH.zip" canutin.exe LICENSE
+            else
+              tar --owner=0 --group=0 -czf "dist/canutin-${GOOS/darwin/macos}-$GOARCH.tar.gz" canutin LICENSE
+            fi
+          done
+          cd dist
+          sha256sum canutin-* > checksums.txt
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: executables
+          path: dist/
+          retention-days: 2
+
+  smoke:
+    name: Smoke test ${{ matrix.archive }}
+    needs: [version, binaries]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, archive: canutin-linux-amd64.tar.gz }
+          - { runner: ubuntu-24.04-arm, archive: canutin-linux-arm64.tar.gz }
+          - { runner: macos-26-intel, archive: canutin-macos-amd64.tar.gz }
+          - { runner: macos-latest, archive: canutin-macos-arm64.tar.gz }
+          - { runner: windows-latest, archive: canutin-windows-amd64.zip }
+          - { runner: windows-11-arm, archive: canutin-windows-arm64.zip }
+
+    steps:
+      - name: Download build
+        uses: actions/download-artifact@v4
+        with:
+          name: executables
+          path: dist
+
+      # Runs the download the way the README says to, in a folder holding nothing else, so
+      # anything missing from the executable fails here instead of on someone's machine.
+      - name: Run the download on its own
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.version.outputs.new_release_version }}
+          ARCHIVE: ${{ matrix.archive }}
+          TELEMETRY_DISABLED: 'true'
+        run: |
+          # macOS always has shasum; Git Bash on Windows is only sure to have sha256sum.
+          sha256() { if command -v shasum > /dev/null; then shasum -a 256 "$@"; else sha256sum "$@"; fi; }
+          (cd dist && grep -F "  $ARCHIVE" checksums.txt | sha256 -c -)
+
+          mkdir app && cd app
+          case "$ARCHIVE" in
+            # Git Bash has no unzip, but the tar that comes with Windows reads zip files.
+            *.zip) /c/Windows/System32/tar.exe -xf "../dist/$ARCHIVE" ;;
+            *) tar -xzf "../dist/$ARCHIVE" ;;
+          esac
+
+          ./canutin --version | tee version.txt
+          grep -qwF "$APP_VERSION" version.txt
+
+          # With a superuser in place, the server never prints its setup link, which holds a token.
+          ./canutin superuser create smoke@example.com smoke-test-password
+          # Most checks below fail without a word, so name the one that did. Set after the line
+          # above to keep its password out of the log.
+          trap 'echo "::error::Smoke test failed at: $BASH_COMMAND"' ERR
+          ./canutin serve > server.log 2>&1 &
+          trap 'kill $! || true; grep -v pbinstal server.log || true' EXIT
+          url=http://127.0.0.1:8090
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused "$url/api/health"
+
+          # The embedded frontend: the page, a link into the app, and the script that starts it.
+          # Responses go to files here, never /dev/null, which Git Bash rewrites on Windows.
+          curl -fsS -o index.html "$url/"
+          curl -fsS -o accounts.html "$url/accounts"
+          cmp index.html accounts.html
+          grep -o '_app/immutable/entry/start[^"]*\.js' index.html > script.txt
+          read -r script < script.txt
+          curl -fsS -D headers.txt -o start.js "$url/$script"
+          cat headers.txt
+          grep -i '^content-type: *text/javascript' headers.txt
+          test -s start.js
+          if grep -qi '<html' start.js; then echo "$script is a page, not a script"; exit 1; fi
+
+          # The embedded migrations: this collection exists only once they have run.
+          curl -fsS "$url/api/collections/accounts/records"
+          test -f pb_data/data.db
+
+  # Runs only once every executable has passed, so a release gets all of them or none.
+  publish:
+    name: Publish executables
+    needs: [version, smoke]
+    if: needs.version.outputs.new_release_published == 'true'
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download build
+        uses: actions/download-artifact@v4
+        with:
+          name: executables
+          path: dist
+
+      - name: Attach to the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ needs.version.outputs.new_release_version }}
+        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"

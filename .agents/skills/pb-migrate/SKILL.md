@@ -3,17 +3,18 @@ name: pb-migrate
 description: Create or modify PocketBase collections programmatically via the collections API, generating JS migration files automatically. Use this skill when the user asks to create collections, add fields, or change API rules on PocketBase.
 ---
 
-Generate PocketBase schema changes programmatically through the live collections API. The running PocketBase server has `Automigrate: true` with `TemplateLangJS`, so every collection create/update/delete request automatically writes a `.js` migration file to `pocketbase/pb_migrations/`.
+Generate PocketBase schema changes programmatically through the live collections API. The development server (`bun run pb`) has `Automigrate: true` with `TemplateLangJS`, so every collection create/update/delete request automatically writes a `.js` migration file to `pocketbase/pb_migrations/`.
 
 ## Prerequisites
 
 - PocketBase running on this checkout's port — each checkout has its own, so read it from the generated `.env` rather than assuming the default (see [local-servers](../local-servers/SKILL.md))
 - Superadmin credentials (dev defaults are in the [pocketbase skill](../pocketbase/SKILL.md))
 
-Every example below reaches PocketBase through `$PUBLIC_PB_URL`, so export the checkout's `.env` first:
+Every example below reaches PocketBase through `$PB_URL`, so derive it from the checkout's `.env` first:
 
 ```bash
 set -a; source .env; set +a
+export PB_URL="http://127.0.0.1:$PB_PORT"
 ```
 
 ## How It Works
@@ -22,12 +23,12 @@ set -a; source .env; set +a
 2. Send the schema change to `/api/collections` with that token
 3. PocketBase writes a `.js` migration file to `pocketbase/pb_migrations/` for the change
 
-The key insight: the `migratecmd` plugin in `pocketbase/main.go` writes JS migrations (not Go) via `TemplateLangJS`, and the automigrate hooks fire on the collection **request** endpoints. Any HTTP client will do — what matters is that the change travels over `/api/collections`, because a schema edit made any other way generates no migration file.
+The key insight: the `migratecmd` plugin in `pocketbase/files_dev.go` writes JS migrations (not Go) via `TemplateLangJS`, and the automigrate hooks fire on the collection **request** endpoints. Any HTTP client will do — what matters is that the change travels over `/api/collections`, because a schema edit made any other way generates no migration file.
 
 ## Authentication
 
 ```bash
-TOKEN=$(curl -s "$PUBLIC_PB_URL/api/collections/_superusers/auth-with-password" \
+TOKEN=$(curl -s "$PB_URL/api/collections/_superusers/auth-with-password" \
   -H 'Content-Type: application/json' \
   -d '{"identity":"superadmin@example.com","password":"123qweasdzxc"}' \
   | python3 -c 'import sys,json; print(json.load(sys.stdin)["token"])')
@@ -40,7 +41,7 @@ Every request below sends that token as `Authorization: Bearer $TOKEN`.
 Collection endpoints accept a collection name or ID, but relation fields need the target's ID. List the live schema to find one:
 
 ```bash
-curl -s "$PUBLIC_PB_URL/api/collections?perPage=200" \
+curl -s "$PB_URL/api/collections?perPage=200" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -49,7 +50,7 @@ curl -s "$PUBLIC_PB_URL/api/collections?perPage=200" \
 `POST /api/collections` with the full collection payload.
 
 ```bash
-curl -s "$PUBLIC_PB_URL/api/collections" \
+curl -s "$PB_URL/api/collections" \
   -X POST \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
@@ -90,7 +91,7 @@ curl -s "$PUBLIC_PB_URL/api/collections" \
 `PATCH /api/collections/<name_or_id>` with only the properties you want to change.
 
 ```bash
-curl -s "$PUBLIC_PB_URL/api/collections/myCollection" \
+curl -s "$PB_URL/api/collections/myCollection" \
   -X PATCH \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \

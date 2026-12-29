@@ -6,10 +6,10 @@ This works with any agent that can fetch a URL and make HTTP requests, such as C
 
 ## Find your instructions URL
 
-Go to **Settings → Imports**. The **AI agents** section shows your server's **Instructions URL**, which looks like:
+Go to **Settings → AI agents**. It shows your server's **Instructions URL**, which looks like:
 
 ```
-https://<your-pocketbase-host>/api/canutin/skill
+https://<your-canutin-host>/api/canutin/skill
 ```
 
 The page behind that URL is generated on the fly from your server's actual database schema, so it always matches the version of Canutin you are running. You can open it in a browser to see exactly what an agent gets.
@@ -18,7 +18,7 @@ The page behind that URL is generated on the fly from your server's actual datab
 
 Tell the agent the URL and how to sign in. For example:
 
-> Read https://pb.example.com/api/canutin/skill and follow it. Log into my Canutin as user@example.com with password ..., then import the transactions from this CSV into my checking account.
+> Read https://canutin.example.com/api/canutin/skill and follow it. Log into my Canutin as user@example.com with password ..., then import the transactions from this CSV into my checking account.
 
 The instructions tell the agent to authenticate with your regular Canutin email and password, and every API request it makes is scoped to your user. It can only see and change your own data, the same as you can when signed in.
 

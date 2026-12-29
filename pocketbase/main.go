@@ -7,17 +7,17 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"mime"
 	"os"
 	"os/signal"
+	"path"
+	"strings"
 	"syscall"
 	"time"
 
 	validation "github.com/pocketbase/ozzo-validation/v4"
-	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/plugins/jsvm"
-	"github.com/pocketbase/pocketbase/plugins/migratecmd"
 )
 
 func deleteCurrencyExchangeRates(e *core.RecordEvent) error {
@@ -45,17 +45,11 @@ func deleteCurrencyExchangeRates(e *core.RecordEvent) error {
 }
 
 func main() {
-	app := pocketbase.New()
-
-	jsvm.MustRegister(app, jsvm.Config{
-		MigrationsDir: "pb_migrations",
-	})
-
-	migratecmd.MustRegister(app, app.RootCmd, migratecmd.Config{
-		Automigrate:  true,
-		TemplateLang: migratecmd.TemplateLangJS,
-		Dir:          "pb_migrations",
-	})
+	app, frontend, err := newApp()
+	if err != nil {
+		log.Fatalf("[server] failed to initialize: %v", err)
+	}
+	app.RootCmd.Version = appVersion
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -92,19 +86,62 @@ func main() {
 		registerPlaid(e.App)
 		registerTelemetry(e.App)
 
-		e.Router.GET("/api/setup-status", func(re *core.RequestEvent) error {
-			superusers, err := e.App.FindAllRecords("_superusers")
+		e.Router.GET("/api/canutin/config", func(re *core.RequestEvent) error {
+			ready, err := setupReady(e.App)
 			if err != nil {
-				return re.JSON(200, map[string]bool{"ready": false})
+				return err
 			}
-			for _, su := range superusers {
-				email := su.Email()
-				if email != "" && email != "__pbinstaller@example.com" {
-					return re.JSON(200, map[string]bool{"ready": true})
-				}
-			}
-			return re.JSON(200, map[string]bool{"ready": false})
+			re.Response.Header().Set("Cache-Control", "no-store")
+			return re.JSON(200, map[string]any{
+				"setupReady":         ready,
+				"demoEnabled":        demoEnabled(),
+				"plausibleDomain":    os.Getenv("PUBLIC_PLAUSIBLE_DOMAIN"),
+				"plausibleScriptUrl": os.Getenv("PUBLIC_PLAUSIBLE_SCRIPT_URL"),
+			})
 		})
+
+		// Frontends from two-service deployments, and tabs left open across the upgrade, still poll
+		// this path on the old API host.
+		e.Router.GET("/api/setup-status", func(re *core.RequestEvent) error {
+			ready, err := setupReady(e.App)
+			if err != nil {
+				return err
+			}
+			return re.JSON(200, map[string]bool{"ready": ready})
+		})
+
+		// Go lets the host's MIME table override its own, and on Windows any program can change that
+		// table in the registry. Browsers refuse scripts and styles sent with the wrong type, so the
+		// types the app depends on are set here. Go does not know .webmanifest at all.
+		for extension, contentType := range map[string]string{
+			".css":         "text/css; charset=utf-8",
+			".js":          "text/javascript; charset=utf-8",
+			".webmanifest": "application/manifest+json",
+		} {
+			if err := mime.AddExtensionType(extension, contentType); err != nil {
+				return fmt.Errorf("register %s type: %w", extension, err)
+			}
+		}
+
+		// Only app routes fall back to index.html. Missing API endpoints and assets
+		// must retain their 404s instead of returning a successful HTML response.
+		e.Router.GET("/{path...}", func(re *core.RequestEvent) error {
+			requestPath := re.Request.URL.Path
+			if requestPath == "/api" || strings.HasPrefix(requestPath, "/api/") {
+				return re.NotFoundError("Not found", nil)
+			}
+			if strings.HasPrefix(requestPath, "/_app/immutable/") {
+				re.Response.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				re.Response.Header().Set("Cache-Control", "no-cache")
+			}
+			fallback := path.Ext(requestPath) == "" && !strings.HasPrefix(requestPath, "/_app/")
+			if err := apis.Static(frontend, fallback)(re); err != nil {
+				re.Response.Header().Set("Cache-Control", "no-cache")
+				return err
+			}
+			return nil
+		}).Bind(apis.Gzip())
 
 		e.Router.GET("/api/canutin/skill", canutinSkillHandler(e.App))
 		e.Router.POST("/api/canutin/plaid/link-token", plaidLinkTokenHandler(e.App)).Bind(
@@ -395,6 +432,20 @@ func main() {
 	if err := app.Start(); err != nil {
 		log.Fatalf("[server] failed to start: %v", err)
 	}
+}
+
+// setupReady reports whether a real superuser exists, ignoring PocketBase's installer placeholder.
+func setupReady(app core.App) (bool, error) {
+	superusers, err := app.FindAllRecords("_superusers")
+	if err != nil {
+		return false, fmt.Errorf("check administrator setup: %w", err)
+	}
+	for _, su := range superusers {
+		if email := su.Email(); email != "" && email != "__pbinstaller@example.com" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func validateOwnerImmutableUserUpdate(e *core.RecordRequestEvent) error {

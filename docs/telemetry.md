@@ -6,7 +6,7 @@ You can turn it off with one environment variable, see [Turning it off](#turning
 
 ## What's sent
 
-The PocketBase service posts this JSON to `https://telemetry.canutin.com/ping`. The values shown are the only ones each field can take:
+The server posts this JSON to `https://telemetry.canutin.com/ping`. The values shown are the only ones each field can take:
 
 ```json
 {
@@ -80,4 +80,4 @@ When the server starts, its log says whether usage stats are on.
 
 ## Turning it off
 
-Set `TELEMETRY_DISABLED=true` on the `pocketbase` service, for example in the `.env` file next to your `docker-compose.yml`, then restart with `docker compose up -d`. The server log confirms it on startup.
+Set the environment variable `TELEMETRY_DISABLED=true`, as described in [Settings](self-hosting.md#settings), then restart Canutin. The server log confirms it on startup.

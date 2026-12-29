@@ -42,3 +42,51 @@ test('displays error 500 page when server error occurs', async ({ page }) => {
 	await expect(page.getByText('500', { exact: true })).toBeVisible();
 	await expect(page.getByText('Test server error for playwright')).toBeVisible();
 });
+
+for (const { locale, title, description, reload, logIn } of [
+	{
+		locale: 'en-US',
+		title: 'Unable to open Canutin',
+		description: 'Something went wrong while loading the app',
+		reload: 'Reload page',
+		logIn: 'Log in'
+	},
+	{
+		locale: 'es-MX',
+		title: 'No se pudo abrir Canutin',
+		description: 'Algo salió mal al cargar la aplicación',
+		reload: 'Recargar la página',
+		logIn: 'Iniciar sesión'
+	}
+]) {
+	test(`configuration failure is explained in ${locale} and reload recovers`, async ({
+		browser
+	}, testInfo) => {
+		const context = await browser.newContext({ ...testInfo.project.use, locale });
+		const page = await context.newPage();
+
+		// The server answers with an error, then with something that is not a configuration, then not
+		// at all: each one must reach the same screen
+		for (const failure of [
+			{ status: 500, json: { message: 'Internal error' } },
+			{ status: 200, json: {} },
+			null
+		]) {
+			await page.route('**/api/canutin/config', (route) =>
+				failure ? route.fulfill(failure) : route.abort()
+			);
+			await page.goto('/');
+			await expect(page.getByRole('heading', { name: title })).toBeVisible();
+			await expect(page.getByText(description)).toBeVisible();
+			await expect(page.getByRole('button', { name: logIn })).not.toBeVisible();
+			await page.unroute('**/api/canutin/config');
+		}
+		await page.screenshot({ path: testInfo.outputPath('configuration-error.png') });
+
+		await page.getByRole('button', { name: reload }).click();
+		await expect(page).toHaveURL('/auth');
+		await expect(page.getByRole('button', { name: logIn })).toBeVisible();
+
+		await context.close();
+	});
+}

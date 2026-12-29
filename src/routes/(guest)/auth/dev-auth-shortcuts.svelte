@@ -5,7 +5,6 @@
 	import { Button } from '$lib/components/ui/button';
 	import { logError } from '$lib/logger';
 	import type { UsersResponse } from '$lib/pocketbase.schema';
-	import { getBackendUrl } from '$lib/utils';
 
 	const auth = getAuthContext();
 
@@ -33,7 +32,7 @@
 	$effect(() => {
 		// The SDK's default auth store persists to the same localStorage key as the app's client, so
 		// the superuser session would be picked up as the visitor's own on the next page load.
-		const adminPb = new PocketBase(getBackendUrl(), new BaseAuthStore());
+		const adminPb = new PocketBase('/', new BaseAuthStore());
 
 		adminPb
 			.collection('_superusers')

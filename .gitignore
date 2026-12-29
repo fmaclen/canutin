@@ -8,6 +8,9 @@ node_modules
 .wrangler
 /.svelte-kit
 /build
+/canutin
+/canutin.exe
+pocketbase/frontend
 pocketbase/pb_data
 pocketbase/CHANGELOG.md
 pocketbase/LICENSE.md
