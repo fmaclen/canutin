@@ -281,7 +281,8 @@ async function main() {
 		process.exit(1);
 	}
 
-	const pb = new PocketBase(options.pbUrl);
+	// The SDK's renewal timer would keep the process alive until the token expires
+	const pb = new PocketBase(options.pbUrl).autoAuthRefresh(false);
 	try {
 		await pb.collection('users').authWithPassword(options.email, options.password);
 	} catch (e) {

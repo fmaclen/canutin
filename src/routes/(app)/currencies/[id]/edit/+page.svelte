@@ -30,7 +30,7 @@
 	const currenciesContext = getCurrenciesContext();
 	const exchangeRatesContext = getExchangeRatesContext();
 
-	const ownerId = $derived(auth.currentUser?.record?.id);
+	const ownerId = $derived(auth.currentUserId);
 	const recordId = $derived(page.params.id);
 	const currency = $derived(
 		recordId ? currenciesContext.currencies.find((row) => row.id === recordId) : undefined

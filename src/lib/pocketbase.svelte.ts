@@ -1,13 +1,13 @@
-import PocketBase, { ClientResponseError } from 'pocketbase';
-import { getContext, setContext } from 'svelte';
+import PocketBase, { ClientResponseError, getTokenPayload, type SendOptions } from 'pocketbase';
+import { getContext, setContext, untrack } from 'svelte';
 import { toast } from 'svelte-sonner';
-import { SvelteSet } from 'svelte/reactivity';
+import { SvelteMap } from 'svelte/reactivity';
 
 import { browser } from '$app/environment';
 
 import { logError } from './logger';
 import { m } from './paraglide/messages';
-import type { TypedPocketBase } from './pocketbase.schema';
+import type { CollectionResponses, TypedPocketBase } from './pocketbase.schema';
 import type { StaleSync } from './realtime-sync';
 
 enum ToastId {
@@ -16,25 +16,23 @@ enum ToastId {
 	AUTH_ERROR = 'auth-error'
 }
 
+const REALTIME_RETRY_MS = 2000;
+
 export class PocketBaseContext {
 	authedClient: TypedPocketBase;
-	onAuthInvalidated?: () => void;
-	onSessionResume?: () => Promise<boolean>;
 
-	private _syncs = new SvelteSet<StaleSync>();
-	private _syncListening = false;
+	private _syncs = new SvelteMap<StaleSync, Array<() => void>>();
+	private _realtimeRetry: ReturnType<typeof setTimeout> | undefined;
 	private _probe: Promise<boolean> | null = null;
 	// Fires on the two browser signals that a dead connection may be usable again: the network
 	// coming back, and the tab becoming visible after a sleep/wake or a backgrounded stretch. While
-	// hidden the tab is left alone - the visibility signal picks it up when the user returns.
-	private _retryTrigger = async () => {
+	// hidden it does nothing - whatever is stale stays stale, and the tab converges the moment it is
+	// looked at again.
+	private _retryTrigger = () => {
 		if (document.visibilityState !== 'visible') return;
-		if (!this.isSessionValid()) return;
-		if (this.onSessionResume && !(await this.onSessionResume())) return;
-		if (!this.isSessionValid()) return;
 		// A suspended connection can miss events without reporting a disconnect, so even stores
 		// whose last fetch succeeded need a fresh snapshot when the user returns.
-		for (const sync of this._syncs) {
+		for (const sync of this._syncs.keys()) {
 			sync.markStale();
 			sync.retryNow();
 		}
@@ -42,50 +40,104 @@ export class PocketBaseContext {
 
 	constructor() {
 		this.authedClient = new PocketBase('/');
-	}
-
-	isSessionValid() {
-		if (this.authedClient.authStore.isValid) return true;
-		this.onAuthInvalidated?.();
-		return false;
-	}
-
-	// NOTE: the SDK resubmits subscriptions on realtime reconnect but never replays events emitted
-	// while disconnected, so records shared to the user during that gap (e.g. a laptop wake or
-	// network blip) stay invisible until a full re-init. The registry marks every store stale the
-	// moment the socket drops, and the store stays stale until a refresh actually commits - so a
-	// session converges without a logout/login even if the first few attempts fail.
-	//
-	// The SDK only reconnects when the EventSource reports a transport error, and EventSource has no
-	// liveness detection: an offline network or a slept laptop routinely leaves the socket in an OPEN
-	// state that never errors, so `onDisconnect` never fires and nothing would mark the stores stale.
-	// The browser's `online` and `visibilitychange` signals are therefore part of the recovery
-	// contract, not a nicety - they are the only trigger in the failing case.
-	registerRealtimeSync(sync: StaleSync) {
-		this._syncs.add(sync);
-		if (this._syncListening) return;
-		this._syncListening = true;
-		this.authedClient.realtime.onDisconnect = (activeSubscriptions) => {
-			// Only a drop that had live subscriptions can have missed events; the SDK also reports this
-			// while negotiating the very first connection, which has nothing to miss yet.
-			if (activeSubscriptions.length === 0) return;
-			for (const sync of this._syncs) sync.markStale();
+		// The SDK acts on every response, however late: a renewal saves its session and a 401 clears
+		// the current one, even after a logout or a login as someone else, in this tab or another.
+		this.authedClient.afterSend = (response: Response, data: unknown, options?: SendOptions) => {
+			const token = options?.headers?.Authorization;
+			if (!token) return data;
+			const { record, token: currentToken } = this.authedClient.authStore;
+			// Data survives a renewal; a rejection only counts against the token it was given for
+			if (
+				getTokenPayload(token).id !== record?.id ||
+				(response.status === 401 && token !== currentToken)
+			) {
+				throw new DOMException('The session that sent this request has ended', 'AbortError');
+			}
+			if (response.status === 401) toast.error(m.error_auth_failed(), { id: ToastId.AUTH_ERROR });
+			return data;
 		};
-		// PB_CONNECT is the most precise "the backend is reachable again" signal available, but it
-		// carries no correctness of its own: it only pokes stores that already know they missed
-		// something, and a store that is not stale ignores it.
-		void this.authedClient.realtime
-			.subscribe('PB_CONNECT', () => {
-				for (const sync of this._syncs) sync.retryNow();
-			})
-			.catch((error) => logError('pocketbase', 'reconnect_subscribe', error));
+		// The SDK queues its own reconnect right after this, so defer to join that attempt
+		this.authedClient.realtime.onDisconnect = () => queueMicrotask(() => this.connectRealtime());
 		if (!browser) return;
 		window.addEventListener('online', this._retryTrigger);
 		document.addEventListener('visibilitychange', this._retryTrigger);
 	}
 
+	// Keeps a store current until it is unregistered: any change to these collections marks it stale,
+	// and so does every new connection, because events are never replayed. That includes the first one,
+	// as a store loads without waiting for the server to start sending events.
+	//
+	// EventSource has no liveness detection, so an offline network or a slept laptop routinely leaves
+	// the socket in an OPEN state that never errors. The browser's `online` and `visibilitychange`
+	// signals are therefore part of the recovery contract - they are the only trigger in that case.
+	registerRealtimeSync(sync: StaleSync, collections: Array<keyof CollectionResponses>) {
+		untrack(() => {
+			this._syncs.set(
+				sync,
+				collections.map((collection) => this.subscribe(collection, sync))
+			);
+			if (this._syncs.size === 1) this.connectRealtime();
+		});
+	}
+
 	unregisterRealtimeSync(sync: StaleSync) {
+		sync.cancel();
+		for (const unsubscribe of this._syncs.get(sync) ?? []) unsubscribe();
 		this._syncs.delete(sync);
+	}
+
+	// Removes only its own listener: when the app is rebuilt for the next user, their stores are
+	// already watching the same collections by the time the previous ones go away.
+	private subscribe(collection: keyof CollectionResponses, sync: StaleSync) {
+		let isActive = true;
+		const subscription = this.authedClient.collection(collection).subscribe('*', () => {
+			if (isActive) sync.invalidate();
+		});
+		subscription.catch((error) => {
+			if (isActive) this.handleSubscriptionError(error, 'realtime', `subscribe_${collection}`);
+		});
+		return () => {
+			isActive = false;
+			// A failed subscription was reported above and has nothing to remove
+			subscription.then((unsubscribe) => unsubscribe()).catch(() => {});
+		};
+	}
+
+	// The SDK reconnects whenever the saved session changes, renewals included, and gives up if that
+	// attempt fails. After a transport error it retries by itself and this resolves immediately.
+	//
+	// HACK: PB_CONNECT stays subscribed for the life of the page, signed out included. With no
+	// subscriptions left, the reconnect the SDK queues on a session change never settles and blocks
+	// every later connection (pocketbase 0.30.0).
+	private connectRealtime() {
+		// No stores means nobody is signed in
+		if (this._syncs.size === 0) return;
+		const { realtime } = this.authedClient;
+		Promise.all([
+			// Replaces the listener left by a failed attempt
+			realtime.unsubscribe('PB_CONNECT'),
+			realtime.subscribe('PB_CONNECT', () => {
+				for (const sync of this._syncs.keys()) {
+					sync.markStale();
+					sync.retryNow();
+				}
+			})
+		]).catch((error) => {
+			logError('pocketbase', 'realtime_connect', error);
+			clearTimeout(this._realtimeRetry);
+			this._realtimeRetry = setTimeout(() => {
+				if (!realtime.isConnected) this.connectRealtime();
+			}, REALTIME_RETRY_MS);
+		});
+	}
+
+	// Storage wiped wholesale, by clearing site data for instance, takes the token without the SDK
+	// noticing. Requests would then go out signed out and come back empty, which reads as a ledger
+	// that lost everything, so tell the SDK the session is over.
+	hasSession() {
+		if (this.authedClient.authStore.token) return true;
+		this.authedClient.authStore.clear();
+		return false;
 	}
 
 	// Shared reachability gate for stale-store retries. An `online` event precedes real connectivity
@@ -122,71 +174,25 @@ export class PocketBaseContext {
 		return label.id;
 	}
 
-	async postJson<T>(path: string, body: Record<string, unknown>) {
-		const token = this.authedClient.authStore.token;
-		const response = await fetch(path, {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-				Authorization: `Bearer ${token}`
-			},
-			body: JSON.stringify(body)
-		});
-
-		const data = (await response.json().catch(() => null)) as T | { message?: string } | null;
-		if (!response.ok) {
-			const message =
-				data && typeof data === 'object' && 'message' in data && typeof data.message === 'string'
-					? data.message
-					: `Request failed with status ${response.status}`;
-			throw new Error(message);
-		}
-
-		return data as T;
-	}
-
-	private captureError(error: unknown, context: string, operation: string) {
-		logError(context, operation, error);
-	}
-
-	private isTransientError(error: unknown) {
-		return error instanceof ClientResponseError && error.isAbort;
-	}
-
-	private isAuthError(error: unknown) {
-		return error instanceof ClientResponseError && (error.status === 401 || error.status === 403);
-	}
-
-	private getErrorType(error: unknown, errorContext: 'connection' | 'subscription') {
-		if (this.isTransientError(error)) {
-			return { isAuth: false, isTransient: true } as const;
-		}
-		if (this.isAuthError(error)) {
-			return { isAuth: true, isTransient: false, toastId: ToastId.AUTH_ERROR } as const;
-		}
-		const toastId =
-			errorContext === 'subscription' ? ToastId.SUBSCRIPTION_ERROR : ToastId.CONNECTION_ERROR;
-		return { isAuth: false, isTransient: false, toastId } as const;
-	}
-
 	handleConnectionError(error: unknown, context: string, operation: string) {
-		const errorType = this.getErrorType(error, 'connection');
-		if (errorType.isTransient) return;
-
-		this.captureError(error, context, operation);
-		const message = errorType.isAuth ? m.error_auth_failed() : m.error_connection_failed();
-		toast.error(message, { id: errorType.toastId });
-		if (errorType.isAuth) this.onAuthInvalidated?.();
+		if (this.isExpected(error)) return;
+		logError(context, operation, error);
+		const isForbidden = error instanceof ClientResponseError && error.status === 403;
+		toast.error(isForbidden ? m.error_forbidden() : m.error_connection_failed(), {
+			id: ToastId.CONNECTION_ERROR
+		});
 	}
 
 	handleSubscriptionError(error: unknown, context: string, operation: string) {
-		const errorType = this.getErrorType(error, 'subscription');
-		if (errorType.isTransient) return;
+		if (this.isExpected(error)) return;
+		logError(context, operation, error);
+		toast.error(m.error_subscription_failed(), { id: ToastId.SUBSCRIPTION_ERROR });
+	}
 
-		this.captureError(error, context, operation);
-		const message = errorType.isAuth ? m.error_auth_failed() : m.error_subscription_failed();
-		toast.error(message, { id: errorType.toastId });
-		if (errorType.isAuth) this.onAuthInvalidated?.();
+	// A 401 has already ended the session and said so by the time it reaches a caller. A 403 is not a
+	// session problem: the user is signed in but not allowed to do that.
+	private isExpected(error: unknown) {
+		return error instanceof ClientResponseError && (error.isAbort || error.status === 401);
 	}
 }
 

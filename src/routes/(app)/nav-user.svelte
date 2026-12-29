@@ -13,10 +13,6 @@
 	function isActive(url: string) {
 		return $page.url.pathname === url;
 	}
-
-	async function handleLogout() {
-		await auth.logout();
-	}
 </script>
 
 <Sidebar.Menu>
@@ -34,7 +30,7 @@
 		</Sidebar.MenuButton>
 	</Sidebar.MenuItem>
 	<Sidebar.MenuItem>
-		<Sidebar.MenuButton onclick={handleLogout} tooltipContent={m.user_logout()}>
+		<Sidebar.MenuButton onclick={() => auth.logout()} tooltipContent={m.user_logout()}>
 			<LogOutIcon />
 			<span>{m.user_logout()}</span>
 		</Sidebar.MenuButton>

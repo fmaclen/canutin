@@ -362,3 +362,42 @@ test('account linking is unavailable when the server has no Plaid credentials', 
 	await expect(page.getByRole('link', { name: 'Link account' })).toHaveCount(0);
 	await expect(page.getByRole('link', { name: 'Add manually' })).toBeVisible();
 });
+
+test('a user signing in from another tab never sees the bank being matched', async ({ page }) => {
+	const barnaby = await seedUser('barnaby');
+	const clementine = await seedUser('clementine');
+	const clementinePB = await getUserPB(clementine.email);
+	const publicToken = `public-token-${barnaby.id}`;
+	await setPlaidItem({
+		publicToken,
+		accounts: [
+			{
+				account_id: 'fake-private',
+				name: 'Private Checking',
+				mask: '9876',
+				type: 'depository',
+				subtype: 'checking',
+				balances: { current: 777, iso_currency_code: 'USD' }
+			}
+		]
+	});
+	await stubPlaidWidget(page, { publicToken, institutionName: 'Private Bank', outcome: 'success' });
+
+	await page.goto('/');
+	await signIn(page, barnaby.email);
+	await goToPageViaSidebar(page, 'Accounts');
+	await openPageActions(page);
+	await page.getByRole('link', { name: 'Add account' }).click();
+	await page.getByRole('link', { name: 'Link account' }).click();
+	await expect(page.getByLabel('Account', { exact: true })).toHaveValue('9876 · Private Checking');
+
+	const secondTab = await page.context().newPage();
+	await secondTab.goto('/');
+	await secondTab.evaluate(
+		(session) => localStorage.setItem('pocketbase_auth', JSON.stringify(session)),
+		{ token: clementinePB.authStore.token, record: clementinePB.authStore.record }
+	);
+	await expect(page).toHaveURL('/accounts');
+	await expect(page.getByLabel('Account', { exact: true })).not.toBeVisible();
+	await expect(page.getByText('Private Checking')).not.toBeVisible();
+});

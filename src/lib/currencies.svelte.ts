@@ -1,8 +1,6 @@
 import { getContext, setContext } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 
-import { getAuthContext } from './auth.svelte';
-import { logError } from './logger';
 import type { CurrenciesResponse } from './pocketbase.schema';
 import type { PocketBaseContext } from './pocketbase.svelte';
 import { StaleSync } from './realtime-sync';
@@ -33,45 +31,18 @@ class CurrenciesContext {
 	});
 
 	private _pb: PocketBaseContext;
-	private _auth: ReturnType<typeof getAuthContext>;
 	private sync: StaleSync;
-	private _activeUserId = '';
-	private _isSubscribed = false;
-	private _teardownCallback = () => this.unsubscribeRealtime();
 
 	constructor(pb: PocketBaseContext) {
 		this._pb = pb;
-		this._auth = getAuthContext();
-		this._auth.registerRealtimeTeardown(this._teardownCallback);
 		this.sync = new StaleSync(pb, 'currencies', 'refresh', (token) => this.refreshAll(token));
-		this._pb.registerRealtimeSync(this.sync);
-		this.init();
-	}
-
-	private init() {
-		$effect(() => {
-			const userId = this._auth.currentUserId;
-			if (userId === this._activeUserId) return;
-			this.unsubscribeRealtime();
-			this.sync.cancel();
-			this._activeUserId = userId;
-			if (!userId) {
-				this._records = [];
-				this._isLoaded = false;
-				this.isLoading = false;
-				return;
-			}
-			this._isLoaded = false;
-			this.isLoading = true;
-			this.realtimeSubscribe(userId);
-			void this.sync.refreshNow();
-		});
+		this._pb.registerRealtimeSync(this.sync, ['currencies']);
+		void this.sync.refreshNow();
 	}
 
 	// Realtime events and reconnects are pure invalidation signals: both mark the store stale and
 	// schedule this full refetch, so a reconnect converges on any events missed while disconnected.
 	private async refreshAll(token: number) {
-		const userId = this._activeUserId;
 		try {
 			const list = await this._pb.authedClient
 				.collection('currencies')
@@ -79,36 +50,15 @@ class CurrenciesContext {
 					sort: 'code',
 					requestKey: null
 				});
-			if (userId !== this._activeUserId || !this.sync.isCurrent(token)) return;
+			if (!this.sync.isCurrent(token)) return;
 
 			this._records = list;
 			this._isLoaded = true;
 		} finally {
 			// A failed first load still ends isLoading, so totals show unconverted amounts instead of
 			// waiting out the retry backoff. isLoaded stays false until a fetch actually succeeds.
-			if (userId === this._activeUserId && this.sync.isCurrent(token)) this.isLoading = false;
+			if (this.sync.isCurrent(token)) this.isLoading = false;
 		}
-	}
-
-	private realtimeSubscribe(userId: string) {
-		if (this._isSubscribed || !userId || userId !== this._activeUserId) return;
-		this._isSubscribed = true;
-		this._pb.authedClient
-			.collection('currencies')
-			.subscribe('*', () => this.sync.invalidate())
-			.catch((error) => {
-				if (userId === this._activeUserId) {
-					this._pb.handleSubscriptionError(error, 'currencies', 'subscribe');
-				} else {
-					logError('currenciesStore', 'stale_subscription', error);
-				}
-			});
-	}
-
-	private unsubscribeRealtime() {
-		if (!this._isSubscribed) return;
-		this._isSubscribed = false;
-		this._pb.authedClient.collection('currencies').unsubscribe('*');
 	}
 
 	get currencies() {
@@ -136,10 +86,7 @@ class CurrenciesContext {
 	}
 
 	dispose() {
-		this.sync.cancel();
-		this._auth.unregisterRealtimeTeardown(this._teardownCallback);
 		this._pb.unregisterRealtimeSync(this.sync);
-		this.unsubscribeRealtime();
 	}
 }
 

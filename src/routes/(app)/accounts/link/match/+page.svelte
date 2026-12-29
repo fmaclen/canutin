@@ -58,11 +58,12 @@
 
 	// Read once: the handshake route filled this in before navigating here, and it is emptied again
 	// when this page tears down.
-	const connectionId = linkSession.connectionId;
-	const institutionName = linkSession.institutionName;
-	const plaidAccounts = linkSession.accounts;
+	const isOwnBank = linkSession.ownerId === auth.currentUserId;
+	const connectionId = isOwnBank ? linkSession.connectionId : '';
+	const institutionName = isOwnBank ? linkSession.institutionName : '';
+	const plaidAccounts = isOwnBank ? linkSession.accounts : [];
 
-	const ownerId = $derived(auth.currentUser?.record?.id);
+	const ownerId = $derived(auth.currentUserId);
 	let matches: Record<string, string> = $state(
 		Object.fromEntries(plaidAccounts.map((account) => [account.plaidAccountId, CREATE_NEW]))
 	);
@@ -86,6 +87,7 @@
 				.send(`/api/canutin/plaid/connections/${connectionId}`, { method: 'DELETE' })
 				.catch(() => {});
 		}
+		linkSession.ownerId = '';
 		linkSession.connectionId = '';
 		linkSession.institutionName = '';
 		linkSession.accounts = [];
@@ -169,7 +171,7 @@
 			}
 
 			submissionSucceeded = true;
-			await accountsContext.refreshForCurrentUser();
+			await accountsContext.refresh();
 			void pb.authedClient
 				.send(`/api/canutin/plaid/connections/${connectionId}/sync`, { method: 'POST' })
 				.catch((error) => {

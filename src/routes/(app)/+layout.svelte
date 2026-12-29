@@ -4,7 +4,6 @@
 	import { navigating } from '$app/state';
 	import { setAccountsContext } from '$lib/accounts.svelte';
 	import { setAssetsContext } from '$lib/assets.svelte';
-	import { getAuthContext } from '$lib/auth.svelte';
 	import { setBalanceTypesContext } from '$lib/balance-types.svelte';
 	import * as Sidebar from '$lib/components/ui/sidebar/index.js';
 	import { setCurrenciesContext } from '$lib/currencies.svelte';
@@ -23,7 +22,6 @@
 	const isNavigating = $derived(Boolean(navigating.to));
 
 	const pb = getPocketBaseContext();
-	const auth = getAuthContext();
 	const balanceTypesContext = setBalanceTypesContext(pb);
 	const currenciesContext = setCurrenciesContext(pb);
 	connectDisplayCurrencyRegistry(currenciesContext);
@@ -98,11 +96,9 @@
 		></div>
 	{/if}
 	<Sidebar.Inset aria-busy={isNavigating}>
-		{#if auth.currentUserId}
-			<PullToReload>
-				{@render children?.()}
-			</PullToReload>
-		{/if}
+		<PullToReload>
+			{@render children?.()}
+		</PullToReload>
 	</Sidebar.Inset>
 </Sidebar.Provider>
 

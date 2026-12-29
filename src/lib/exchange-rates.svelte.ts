@@ -4,7 +4,6 @@ import { SvelteMap } from 'svelte/reactivity';
 import { getAuthContext } from './auth.svelte';
 import type { setCurrenciesContext } from './currencies.svelte';
 import { interfacePreferences } from './interface-preferences.svelte';
-import { logError } from './logger';
 import type { ExchangeRatesResponse } from './pocketbase.schema';
 import type { PocketBaseContext } from './pocketbase.svelte';
 import { StaleSync } from './realtime-sync';
@@ -28,14 +27,14 @@ class ExchangeRatesContext {
 			const registryRow = this._currencies.getCurrency(row.currency);
 			if (!registryRow) continue;
 
-			const isOwnManual = row.owner === this._activeUserId;
+			const isOwnManual = row.owner === this._auth.currentUserId;
 			const isGlobalFetched = !row.owner;
 			if (!isOwnManual && !isGlobalFetched) continue;
 			if (!registryRow.autoUpdate && !isOwnManual) continue;
 
 			const key = `${row.currency}\u0000${row.date}`;
 			const existing = byCurrencyDate.get(key);
-			if (!existing || (existing.owner !== this._activeUserId && isOwnManual)) {
+			if (!existing || (existing.owner !== this._auth.currentUserId && isOwnManual)) {
 				byCurrencyDate.set(key, row);
 			}
 		}
@@ -58,79 +57,33 @@ class ExchangeRatesContext {
 	private _auth: ReturnType<typeof getAuthContext>;
 	private _currencies: ReturnType<typeof setCurrenciesContext>;
 	private sync: StaleSync;
-	private _activeUserId = '';
-	private _isSubscribed = false;
-	private _teardownCallback = () => this.unsubscribeRealtime();
 
 	constructor(pb: PocketBaseContext, currencies: ReturnType<typeof setCurrenciesContext>) {
 		this._pb = pb;
 		this._auth = getAuthContext();
 		this._currencies = currencies;
-		this._auth.registerRealtimeTeardown(this._teardownCallback);
 		this.sync = new StaleSync(pb, 'exchange_rates', 'refresh', (token) => this.refreshAll(token));
-		this._pb.registerRealtimeSync(this.sync);
-		this.init();
-	}
-
-	private init() {
-		$effect(() => {
-			const userId = this._auth.currentUserId;
-			if (userId === this._activeUserId) return;
-			this.unsubscribeRealtime();
-			this.sync.cancel();
-			this._activeUserId = userId;
-			if (!userId) {
-				this._records = [];
-				this._isLoaded = false;
-				this.isLoading = false;
-				return;
-			}
-			this._isLoaded = false;
-			this.isLoading = true;
-			this.realtimeSubscribe(userId);
-			void this.sync.refreshNow();
-		});
+		this._pb.registerRealtimeSync(this.sync, ['exchangeRates']);
+		void this.sync.refreshNow();
 	}
 
 	// NOTE: the ensure-rates worker writes many rows per entity, so coalesce the burst into a single
 	// refetch rather than maintaining the sorted index incrementally on each event. Reconnects route
 	// here too, converging on any events missed while the socket was disconnected.
 	private async refreshAll(token: number) {
-		const userId = this._activeUserId;
 		try {
 			const list = await this._pb.authedClient
 				.collection('exchangeRates')
 				.getFullList<ExchangeRatesResponse>({ requestKey: null });
-			if (userId !== this._activeUserId || !this.sync.isCurrent(token)) return;
+			if (!this.sync.isCurrent(token)) return;
 
 			this._records = list;
 			this._isLoaded = true;
 		} finally {
 			// A failed first load still ends isLoading, so totals show unconverted amounts instead of
 			// waiting out the retry backoff. isLoaded stays false until a fetch actually succeeds.
-			if (userId === this._activeUserId && this.sync.isCurrent(token)) this.isLoading = false;
+			if (this.sync.isCurrent(token)) this.isLoading = false;
 		}
-	}
-
-	private realtimeSubscribe(userId: string) {
-		if (this._isSubscribed || !userId || userId !== this._activeUserId) return;
-		this._isSubscribed = true;
-		this._pb.authedClient
-			.collection('exchangeRates')
-			.subscribe('*', () => this.sync.invalidate())
-			.catch((error) => {
-				if (userId === this._activeUserId) {
-					this._pb.handleSubscriptionError(error, 'exchange_rates', 'subscribe');
-				} else {
-					logError('exchangeRatesStore', 'stale_subscription', error);
-				}
-			});
-	}
-
-	private unsubscribeRealtime() {
-		if (!this._isSubscribed) return;
-		this._isSubscribed = false;
-		this._pb.authedClient.collection('exchangeRates').unsubscribe('*');
 	}
 
 	get records() {
@@ -195,10 +148,7 @@ class ExchangeRatesContext {
 	}
 
 	dispose() {
-		this.sync.cancel();
-		this._auth.unregisterRealtimeTeardown(this._teardownCallback);
 		this._pb.unregisterRealtimeSync(this.sync);
-		this.unsubscribeRealtime();
 	}
 }
 

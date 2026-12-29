@@ -34,7 +34,8 @@ let adminPB: Promise<TypedPocketBase> | null = null;
 
 export function getAdminPB() {
 	if (!adminPB) {
-		const pb = new PocketBase(PB_URL) as TypedPocketBase;
+		// The SDK's renewal timer would keep one-off seeding commands from exiting
+		const pb = new PocketBase(PB_URL).autoAuthRefresh(false) as TypedPocketBase;
 		adminPB = pb
 			.collection('_superusers')
 			.authWithPassword(SUPERADMIN_EMAIL, DEFAULT_PASSWORD)

@@ -1,6 +1,6 @@
 import { expect, Page, test } from '@playwright/test';
 
-import { goToPageViaSidebar, signIn } from './playwright.helpers';
+import { goToPageViaSidebar, logOut, signIn } from './playwright.helpers';
 import { seedUser } from './pocketbase.helpers';
 
 function collectRealtimeAuthForbidden(page: Page) {
@@ -14,15 +14,6 @@ function collectRealtimeAuthForbidden(page: Page) {
 		}
 	});
 	return forbidden;
-}
-
-async function logOut(page: Page) {
-	const logoutButton = page.getByRole('button', { name: 'Log out' });
-	if (!(await logoutButton.isVisible())) {
-		await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
-		await expect(logoutButton).toBeVisible();
-	}
-	await logoutButton.click();
 }
 
 test('logging out from a realtime route emits no realtime authorization 403', async ({ page }) => {

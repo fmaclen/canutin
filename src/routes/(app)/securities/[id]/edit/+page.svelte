@@ -26,7 +26,7 @@
 	const accountsContext = getAccountsContext();
 	const securitiesContext = getSecuritiesContext();
 
-	const ownerId = $derived(auth.currentUser?.record?.id);
+	const ownerId = $derived(auth.currentUserId);
 	const securityId = $derived(page.params.id);
 	const security = $derived(securityId ? securitiesContext.getSecurity(securityId) : null);
 	const securityCurrency = $derived(security?.currency ?? 'USD');

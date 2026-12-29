@@ -39,7 +39,7 @@
 	const importSessionsContext = getImportSessionsContext();
 
 	const accountId = $derived(page.params.id);
-	const ownerId = $derived(auth.currentUser?.record?.id);
+	const ownerId = $derived(auth.currentUserId);
 
 	const account = $derived(accountId ? accountsContext.getAccount(accountId) : null);
 	const isLoading = $derived(accountsContext.isLoading);

@@ -5,6 +5,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { getAuthContext } from '$lib/auth.svelte';
 	import { getPageTitle } from '$lib/components/page';
 	import SplashScreen from '$lib/components/splash-screen.svelte';
 	import { logError } from '$lib/logger';
@@ -20,6 +21,7 @@
 	};
 
 	const pb = getPocketBaseContext();
+	const auth = getAuthContext();
 
 	// Re-authenticating an existing connection reuses this handshake in Plaid's update mode: the
 	// widget opens already bound to the bank, so there is nothing to exchange or match afterwards.
@@ -119,6 +121,7 @@
 									body: { publicToken, institutionName }
 								});
 								if (cancelled) return;
+								linkSession.ownerId = auth.currentUserId;
 								linkSession.connectionId = response.connectionId;
 								linkSession.institutionName = institutionName;
 								linkSession.accounts = response.accounts;

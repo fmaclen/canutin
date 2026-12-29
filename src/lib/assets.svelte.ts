@@ -4,7 +4,6 @@ import { SvelteMap } from 'svelte/reactivity';
 import { getAuthContext } from './auth.svelte';
 import { setBalanceTypesContext } from './balance-types.svelte';
 import { getExchangeRatesContext } from './exchange-rates.svelte';
-import { logError } from './logger';
 import {
 	AssetSharesAccessRoleOptions,
 	AssetSharesPerspectiveOptions,
@@ -85,9 +84,6 @@ class AssetsContext {
 	private _fx: ReturnType<typeof getExchangeRatesContext>;
 	private balanceTypesContext: ReturnType<typeof setBalanceTypesContext>;
 	private sync: StaleSync;
-	private _activeUserId = '';
-	private _isSubscribed = false;
-	private _teardownCallback = () => this.unsubscribeRealtime();
 
 	constructor(
 		pb: PocketBaseContext,
@@ -95,16 +91,12 @@ class AssetsContext {
 	) {
 		this._pb = pb;
 		this._auth = getAuthContext();
-		this._auth.registerRealtimeTeardown(this._teardownCallback);
 		this.sync = new StaleSync(pb, 'assets', 'refresh', (token) => this.refreshAll(token));
-		this._pb.registerRealtimeSync(this.sync);
+		// Views emit no realtime events, so latestAssetBalances is refreshed off its base collection.
+		this._pb.registerRealtimeSync(this.sync, ['assets', 'assetBalances', 'assetShares']);
 		this._fx = getExchangeRatesContext();
 		this.balanceTypesContext = balanceTypesContext;
-		this.init();
-	}
-
-	private get currentUserId() {
-		return this._auth.currentUserId;
+		void this.sync.refreshNow();
 	}
 
 	getTypeName(id: string) {
@@ -117,13 +109,13 @@ class AssetsContext {
 
 	getIncomingShare(assetId: string) {
 		return this.shares.find(
-			(share) => share.asset === assetId && share.recipient === this.currentUserId
+			(share) => share.asset === assetId && share.recipient === this._auth.currentUserId
 		);
 	}
 
 	getGrantedShares(assetId: string) {
 		return this.shares
-			.filter((share) => share.asset === assetId && share.grantedBy === this.currentUserId)
+			.filter((share) => share.asset === assetId && share.grantedBy === this._auth.currentUserId)
 			.sort((a, b) => a.recipientEmail.localeCompare(b.recipientEmail));
 	}
 
@@ -136,10 +128,10 @@ class AssetsContext {
 		recipientEmail: string,
 		perspective: AssetSharesPerspectiveOptions
 	) {
-		await this._pb.postJson('/api/shares/assets', {
-			assetId,
-			recipientEmail,
-			perspective
+		await this._pb.authedClient.send('/api/shares/assets', {
+			method: 'POST',
+			body: { assetId, recipientEmail, perspective },
+			requestKey: null
 		});
 		await this.sync.refreshNow();
 	}
@@ -154,34 +146,12 @@ class AssetsContext {
 		await this.sync.refreshNow();
 	}
 
-	private init() {
-		$effect(() => {
-			const userId = this.currentUserId;
-			if (userId === this._activeUserId) return;
-			this.unsubscribeRealtime();
-			this.sync.cancel();
-			this._activeUserId = userId;
-			if (!userId) {
-				this.rawAssets = [];
-				this.latestBalanceByAsset.clear();
-				this.shares = [];
-				this.lastBalanceEvent = 0;
-				this.isLoading = false;
-				return;
-			}
-			this.isLoading = true;
-			this.lastBalanceEvent = 0;
-			this.realtimeSubscribe(userId);
-			void this.sync.refreshNow();
-		});
-	}
-
 	// Realtime events and reconnects are pure invalidation signals: they never patch a payload into
 	// state, they only mark the store stale and schedule a full refetch. Deletes, share membership
 	// changes, and cross-asset balance reassignments all resolve for free because the fresh snapshot
 	// reflects the database as-is.
 	private async refreshAll(token: number) {
-		const userId = this.currentUserId;
+		const userId = this._auth.currentUserId;
 		try {
 			const [shares, assets, balances] = await Promise.all([
 				this._pb.authedClient.collection('assetShares').getFullList<AssetSharesResponse>({
@@ -201,11 +171,11 @@ class AssetsContext {
 						requestKey: null
 					})
 			]);
-			if (userId !== this.currentUserId || !this.sync.isCurrent(token)) return;
+			if (!this.sync.isCurrent(token)) return;
 			for (const asset of assets) {
 				await this.balanceTypesContext.ensureLoaded(asset.balanceType);
 			}
-			if (userId !== this.currentUserId || !this.sync.isCurrent(token)) return;
+			if (!this.sync.isCurrent(token)) return;
 
 			this.shares = shares.toSorted((a, b) => a.recipientEmail.localeCompare(b.recipientEmail));
 			this.latestBalanceByAsset.clear();
@@ -219,58 +189,8 @@ class AssetsContext {
 			this.rawAssets = assets;
 			this.lastBalanceEvent = Date.now();
 		} finally {
-			if (userId === this.currentUserId && this.sync.isCurrent(token)) this.isLoading = false;
+			if (this.sync.isCurrent(token)) this.isLoading = false;
 		}
-	}
-
-	private realtimeSubscribe(userId = this._activeUserId) {
-		if (this._isSubscribed || !userId || userId !== this._activeUserId) return;
-
-		this._pb.authedClient
-			.collection('assets')
-			.subscribe('*', () => this.onRealtimeEvent(userId))
-			.catch((error) => {
-				if (userId === this._activeUserId) {
-					this._pb.handleSubscriptionError(error, 'assets', 'subscribe_assets');
-				} else {
-					logError('assetsStore', 'stale_subscription', error);
-				}
-			});
-		// Views emit no realtime events, so latestAssetBalances is refreshed off its base collection.
-		this._pb.authedClient
-			.collection('assetBalances')
-			.subscribe('*', () => this.onRealtimeEvent(userId))
-			.catch((error) => {
-				if (userId === this._activeUserId) {
-					this._pb.handleSubscriptionError(error, 'assets', 'subscribe_balances');
-				} else {
-					logError('assetsStore', 'stale_subscription', error);
-				}
-			});
-		this._pb.authedClient
-			.collection('assetShares')
-			.subscribe('*', () => this.onRealtimeEvent(userId))
-			.catch((error) => {
-				if (userId === this._activeUserId) {
-					this._pb.handleSubscriptionError(error, 'assets', 'subscribe_shares');
-				} else {
-					logError('assetsStore', 'stale_subscription', error);
-				}
-			});
-		this._isSubscribed = true;
-	}
-
-	private onRealtimeEvent(userId: string) {
-		if (!userId || userId !== this._activeUserId) return;
-		this.sync.invalidate();
-	}
-
-	private unsubscribeRealtime() {
-		if (!this._isSubscribed) return;
-		this._isSubscribed = false;
-		this._pb.authedClient.collection('assets').unsubscribe('*');
-		this._pb.authedClient.collection('assetBalances').unsubscribe('*');
-		this._pb.authedClient.collection('assetShares').unsubscribe('*');
 	}
 
 	private computeBalanceData(
@@ -308,7 +228,7 @@ class AssetsContext {
 
 	private toAssetWithBalance(asset: AssetsResponse, rawBalanceData: LatestAssetBalance) {
 		const incomingShare = this.getIncomingShare(asset.id);
-		const isOwner = asset.owner === this.currentUserId;
+		const isOwner = asset.owner === this._auth.currentUserId;
 		const perspective = isOwner
 			? AssetSharesPerspectiveOptions.NORMAL
 			: (incomingShare?.perspective ?? AssetSharesPerspectiveOptions.NORMAL);
@@ -344,10 +264,7 @@ class AssetsContext {
 	}
 
 	dispose() {
-		this.sync.cancel();
-		this._auth.unregisterRealtimeTeardown(this._teardownCallback);
 		this._pb.unregisterRealtimeSync(this.sync);
-		this.unsubscribeRealtime();
 	}
 }
 

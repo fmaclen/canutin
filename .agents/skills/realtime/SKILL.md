@@ -40,44 +40,38 @@ sync, and only it invalidates.
 
 ### The seven obligations
 
-Every realtime store must satisfy all seven. `src/lib/securities.svelte.ts` is the reference shape;
+Every realtime store must satisfy all seven. A store lives for one user: the auth guard rebuilds the app
+when the user changes, so a store never handles a user change itself. `src/lib/securities.svelte.ts` is the reference shape;
 `src/lib/realtime-sync.ts` holds the one canonical helper, `StaleSync`.
 
-1. **Subscribe before the initial fetch.** Subscribe in the `init()` effect _before_ issuing the first
-   refresh, so no event is missed during the fetch window. The initial fetch is guarded by `userId`.
-2. **Event → `sync.invalidate()`.** A realtime event marks the store stale and schedules the refetch
-   on the shared 200ms trailing debounce. Bursts coalesce to one refetch.
-3. **One `StaleSync` per independently-stale collection, registered with the registry.** Construct it
-   with `new StaleSync(pb, context, operation, (token) => this.refreshAll(token))` and register it via
-   `pb.registerRealtimeSync(sync)`, so a dropped socket marks it stale and a restored one retries it.
-   Most stores need exactly one; add a second only when two collections go stale independently
-   (`transactions.svelte.ts` keeps its label dictionary separate, because a transaction mutation can
-   never change labels).
+1. **Register before the initial fetch.** Call `pb.registerRealtimeSync(sync, collections)` in the
+   constructor, then issue the first refresh.
+2. **Name every collection that can change the snapshot.** Any event on them marks the store stale and
+   schedules the refetch on the shared 200ms trailing debounce, so bursts coalesce. Views emit no events;
+   name their base collection. Include `accountShares` when access to an account decides which rows are
+   readable, because gaining access changes nothing else.
+3. **One `StaleSync` per independently-stale collection.** Construct it with
+   `new StaleSync(pb, context, operation, (token) => this.refreshAll(token))`. Most stores need exactly
+   one; add a second only when two collections go stale independently (`transactions.svelte.ts` keeps its
+   label dictionary separate, because a transaction mutation can never change labels).
 4. **Latest-request-wins commit.** The refresh function receives the run's token; on _every_ path that
-   touches state — the success commit and any `finally` — re-check both `sync.isCurrent(token)` and
-   `userId === auth.currentUserId` and bail if either fails. This is what makes an event arriving
-   mid-fetch safe: the stale in-flight fetch is discarded and the follow-up refetch wins.
+   touches state — the success commit and any `finally` — re-check `sync.isCurrent(token)` and bail if it
+   fails. This is what makes an event arriving mid-fetch safe: the stale in-flight fetch is discarded
+   and the follow-up refetch wins.
    **The refresh must throw on failure** — never swallow the error. `StaleSync` catches it, routes it
    through `pb.handleConnectionError`, keeps the store stale and retries. A superseded run is dropped
    without re-marking, because the newer run owns the outcome.
 5. **Whole-cache replace, never event-payload patching.** A refresh replaces the entire cache from the
    fresh snapshot. Never upsert, merge, or read `e.record` into state. Deletes and cascades are handled
    for free — the removed rows are simply absent from the next snapshot.
-6. **Complete dispose.** `dispose()` must: call `sync.cancel()` (cancels the pending run, supersedes
-   any in-flight refresh, clears the flag), unregister _both_ the teardown callback and the sync, and
-   unsubscribe the specific collection topics (never `realtime.unsubscribe()`).
-7. **`isLoading` lives only in `init()`.** Set it `true` when the effect starts loading for a user and
-   `false` on the guarded commit; invalidations refetch silently.
+6. **Complete dispose.** `dispose()` calls `pb.unregisterRealtimeSync(sync)`, which supersedes any run in
+   flight and removes only that store's own listeners. Never unsubscribe a whole topic: another store, or
+   the next user's, may be watching it.
+7. **`isLoading` covers only the first load.** It starts `true` and turns `false` on the guarded commit;
+   invalidations refetch silently.
 
 A user's own write, or an initial load, calls `sync.refreshNow()`: it skips the debounce, and a
 successful run clears the stale flag just like a scheduled one.
-
-### Auth is the sole exemption
-
-`auth.svelte.ts` subscribes to a **single own-user record** and reacts only to `delete`
-(→ session teardown). It holds no list, is self-correcting, and is the **teardown coordinator** every
-other store registers into via `registerRealtimeTeardown`. It is not a data-sync store — do not force
-it into the contract.
 
 ## Connection recovery
 
@@ -85,29 +79,31 @@ Reference: `src/lib/pocketbase.svelte.ts` (`registerRealtimeSync`, `probeBackend
 
 **EventSource has no liveness detection.** A dropped network or a slept laptop routinely leaves the
 socket in `readyState === OPEN` forever: no `error` event, no `onDisconnect`, no `PB_CONNECT`, and
-therefore no reconnect from the SDK — which only reconnects on a transport error. The socket can even
-keep delivering events while the network is down, and every refetch they schedule fails. The SDK's
-reconnect path is real but covers only the cases where the transport actually errors.
+therefore no reconnect from the SDK — which only reconnects on a transport error or a saved session
+change. The socket can even keep delivering events while the network is down, and every refetch they
+schedule fails.
 
 That is why staleness is durable rather than trigger-driven: a failed refetch keeps the store marked
 stale and retries on its own backoff (first at ~1s, doubling, capped at 30s, paused while the tab is
 hidden). The registry's triggers only make convergence _faster_; none of them is load-bearing for
 correctness.
 
-- **`onDisconnect` with active subscriptions → mark every registered store stale.** The moment the
-  socket drops, everything is possibly stale, and the flag survives until a refetch commits.
-- **`PB_CONNECT` → retry the stale stores.** The most precise "backend is reachable again" signal
-  there is. A store that is not stale ignores it, so the initial connect costs nothing.
+- **`PB_CONNECT` → mark every registered store stale and retry.** Events are never replayed, so every new
+  connection means something may have been missed. That includes the first: a store loads without waiting
+  for the server to start sending events.
+- **Saved session changes → the SDK replaces the connection.** Every renewal, login and logout does
+  this, and the SDK gives up if that one attempt fails. `connectRealtime` joins the attempt and retries
+  every 2 seconds while anyone is signed in.
+- **`PB_CONNECT` stays subscribed for the life of the page**, signed out included. In SDK 0.30.0, a
+  reconnect that finds no subscriptions never settles and blocks every later connection.
 - **`window` `online` while visible → mark every registered store stale and retry**, resetting
   backoff. A silent socket can miss events without marking any store stale.
 - **`document` `visibilitychange` → visible → same.** Returning to the app always fetches a fresh
   snapshot, even if the last fetch succeeded and the socket never reported a disconnect. Retries
   pause while hidden and resume here.
 
-The last two are browser-only, so they are registered behind `browser` from `$app/environment`.
-They first await the auth context's session renewal, coalescing overlapping requests. An expired or
-rejected session returns to login instead of refetching financial records. See
-[saved sessions](../auth-system/SKILL.md#saved-sessions) for renewal and logout guarantees.
+A session that ended meanwhile answers that first request with a 401, which returns the user to login. See
+[saved sessions](../auth-system/SKILL.md#saved-sessions).
 
 An `online` event precedes real connectivity, so a retry round asks `pb.probeBackend()` first: one
 small `health.check` answers for every store, so a tick while the backend is down costs one request

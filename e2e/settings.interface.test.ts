@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 
+import packageJson from '../package.json' with { type: 'json' };
 import { goToPageViaSidebar, signIn } from './playwright.helpers';
 import { seedCurrency, seedUser } from './pocketbase.helpers';
 
@@ -148,7 +149,19 @@ test('locale defaults from browser locale when supported and falls back to Engli
 test('settings shows the latest released version alongside the installed one', async ({ page }) => {
 	const user = await seedUser('orson');
 
-	// The build under test carries a stable version, so it checks the stable-channel endpoint
+	// Resolved the way the build does it. A prerelease must be offered the newest prerelease, even
+	// with a stable release listed above it; a stable build must only be offered stable releases.
+	const version = process.env.APP_VERSION || packageJson.version;
+	const latestVersion = version.includes('-') ? 'v99.0.0-next.2' : 'v99.0.0';
+	await page.route('https://api.github.com/repos/fmaclen/canutin/releases', (route) =>
+		route.fulfill({
+			json: [
+				{ tag_name: 'v99.0.0', prerelease: false },
+				{ tag_name: 'v99.0.0-next.2', prerelease: true },
+				{ tag_name: 'v99.0.0-next.1', prerelease: true }
+			]
+		})
+	);
 	await page.route('https://api.github.com/repos/fmaclen/canutin/releases/latest', (route) =>
 		route.fulfill({ json: { tag_name: 'v99.0.0', prerelease: false } })
 	);
@@ -158,7 +171,8 @@ test('settings shows the latest released version alongside the installed one', a
 	await goToPageViaSidebar(page, 'Settings');
 
 	await expect(page.getByLabel('Current version')).toHaveValue(/^v\d+\.\d+\.\d+/);
-	await expect(page.getByLabel('Latest version')).toHaveValue('v99.0.0');
+	await expect(page.getByLabel('Current version')).toHaveValue(`v${version}`);
+	await expect(page.getByLabel('Latest version')).toHaveValue(latestVersion);
 });
 
 test('the AI agents tab copies the skill URL', async ({ page, isMobile }) => {

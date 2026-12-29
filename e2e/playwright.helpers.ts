@@ -41,6 +41,32 @@ export async function signIn(page: Page, email: string) {
 	await expect(page.getByRole('button', { name: 'Toggle Sidebar' })).toBeVisible();
 }
 
+export async function logOut(page: Page) {
+	const logoutButton = page.getByRole('button', { name: 'Log out' });
+	if (!(await logoutButton.isVisible())) {
+		await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
+		await expect(logoutButton).toBeVisible();
+	}
+	await logoutButton.click();
+}
+
+// The SDK renews a session from a timer set for just before it expires, 14 days away. Keep that
+// callback instead of waiting for it, so a test can renew at the moment it needs to.
+export async function captureRenewalTimer(page: Page) {
+	await page.addInitScript(() => {
+		const nativeSetTimeout = window.setTimeout;
+		window.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+			if (!delay || delay < 24 * 60 * 60 * 1000) return nativeSetTimeout(handler, delay, ...args);
+			Object.assign(window, { __renewSession: handler });
+			return 0;
+		}) as typeof window.setTimeout;
+	});
+}
+
+export async function renewSession(page: Page) {
+	await page.evaluate(() => (window as unknown as { __renewSession: () => void }).__renewSession());
+}
+
 // Label → route map used by goToPageViaSidebar. Keep in sync with app-sidebar.svelte,
 // nav-user.svelte, and settings/+layout.svelte (Imports and AI agents live in the settings SubNav).
 const SIDEBAR_ROUTES: Record<string, string> = {

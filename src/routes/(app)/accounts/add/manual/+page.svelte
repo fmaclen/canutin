@@ -31,7 +31,7 @@
 	const balanceTypesContext = getBalanceTypesContext();
 	const currenciesContext = getCurrenciesContext();
 
-	const ownerId = $derived(auth.currentUser?.record?.id);
+	const ownerId = $derived(auth.currentUserId);
 	const currencyOptions = $derived(currenciesContext.currencyOptions);
 
 	let name = $state('');
@@ -86,7 +86,7 @@
 			};
 
 			await pb.authedClient.collection('accountBalances').create(balanceData);
-			await accountsContext.refreshForCurrentUser();
+			await accountsContext.refresh();
 
 			toast.success(m.accounts_add_success());
 			await goto(resolve('/accounts'));

@@ -1,13 +1,14 @@
-import { expect, test } from '@playwright/test';
+import { expect, Page, test } from '@playwright/test';
 
 import {
 	AccountsBalanceGroupOptions,
 	AssetsBalanceGroupOptions
 } from '../src/lib/pocketbase.schema';
-import { signIn } from './playwright.helpers';
+import { captureRenewalTimer, logOut, renewSession, signIn } from './playwright.helpers';
 import {
 	DEFAULT_PASSWORD,
 	getAdminPB,
+	getUserPB,
 	seedAccount,
 	seedAccountBalance,
 	seedAccountShare,
@@ -138,13 +139,24 @@ test('expired saved session returns to login before showing financial totals', a
 	}
 });
 
-test('returning renews a valid session once and a late renewal cannot undo logout', async ({
-	page
-}) => {
-	const tokenLifetimeSeconds = 14 * 24 * 60 * 60;
-	const user = await seedUser('odette');
+// Let the server renew the session, but keep its answer from the page until released
+async function holdRenewal(page: Page) {
+	let release = () => {};
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route('**/api/collections/*/auth-refresh', async (route) => {
+		const response = await route.fetch();
+		await gate;
+		await route.fulfill({ response });
+	});
+	return () => release();
+}
+
+async function seedUserWithBalance(name: string, value: number) {
+	const user = await seedUser(name);
 	const account = await seedAccount({
-		name: 'Everyday checking',
+		name: `${name} checking`,
 		balanceGroup: AccountsBalanceGroupOptions.CASH,
 		balanceType: 'Checking',
 		owner: user.id
@@ -153,129 +165,183 @@ test('returning renews a valid session once and a late renewal cannot undo logou
 		account: account.id,
 		owner: user.id,
 		asOf: new Date().toISOString(),
-		value: 2500
+		value
 	});
-	// Track async visibility handlers through their full response processing, not just HTTP headers.
-	await page.addInitScript(() => {
-		const addEventListener = EventTarget.prototype.addEventListener;
-		let pendingVisibilityHandlers = 0;
-		EventTarget.prototype.addEventListener = function (
-			this: EventTarget,
-			type: string,
-			listener: EventListenerOrEventListenerObject | null,
-			options?: boolean | AddEventListenerOptions
-		) {
-			if (this !== document || type !== 'visibilitychange' || typeof listener !== 'function') {
-				return addEventListener.call(this, type, listener, options);
-			}
-			return addEventListener.call(
-				this,
-				type,
-				(event: Event) => {
-					const result: unknown = listener.call(this, event);
-					if (!(result instanceof Promise)) return;
-					document.documentElement.dataset.pendingVisibilityHandlers = String(
-						++pendingVisibilityHandlers
-					);
-					void result.finally(() => {
-						document.documentElement.dataset.pendingVisibilityHandlers = String(
-							--pendingVisibilityHandlers
-						);
-					});
-				},
-				options
-			);
-		};
-	});
+	return user;
+}
+
+test('a session renews on its own and a late renewal cannot undo a logout', async ({ page }) => {
+	const odette = await seedUserWithBalance('odette', 2500);
+	await captureRenewalTimer(page);
 	await page.goto('/');
-	const loginStartedAt = Math.floor(Date.now() / 1000);
-	await signIn(page, user.email);
+	await signIn(page, odette.email);
 	const netWorth = page.getByRole('region', { name: 'Net worth' });
 	await expect(netWorth).toContainText('$2,500');
-	const initialToken = await page.evaluate(() => {
-		const session: { token: string } = JSON.parse(localStorage.getItem('pocketbase_auth') ?? '{}');
-		return session.token;
-	});
-	const initialClaims: { exp: number; refreshable: boolean } = JSON.parse(
-		Buffer.from(initialToken.split('.')[1], 'base64url').toString()
-	);
-	expect(initialClaims.refreshable).toBe(true);
-	expect(initialClaims.exp).toBeGreaterThanOrEqual(loginStartedAt + tokenLifetimeSeconds);
-	expect(initialClaims.exp).toBeLessThanOrEqual(
-		Math.floor(Date.now() / 1000) + tokenLifetimeSeconds
-	);
 
-	// JWT expiry has second precision; renewing in the issuing second can produce the same token.
-	await expect
-		.poll(() => Math.floor(Date.now() / 1000))
-		.toBeGreaterThan(initialClaims.exp - tokenLifetimeSeconds);
-	let refreshRequests = 0;
-	page.on('request', (request) => {
-		if (new URL(request.url()).pathname === '/api/collections/users/auth-refresh')
-			refreshRequests++;
-	});
-	const renewalStartedAt = Math.floor(Date.now() / 1000);
-	const renewalResponse = page.waitForResponse('**/api/collections/users/auth-refresh');
-	await page.evaluate(() => {
-		document.dispatchEvent(new Event('visibilitychange'));
-		window.dispatchEvent(new Event('online'));
-	});
-	const renewed: { token: string } = await (await renewalResponse).json();
-	await expect
-		.poll(() =>
-			page.evaluate(() => {
-				const session: { token: string } = JSON.parse(
-					localStorage.getItem('pocketbase_auth') ?? '{}'
-				);
-				return session.token;
-			})
-		)
-		.toBe(renewed.token);
-	const renewedClaims: { exp: number; refreshable: boolean } = JSON.parse(
-		Buffer.from(renewed.token.split('.')[1], 'base64url').toString()
-	);
-	expect(renewed.token).not.toBe(initialToken);
-	expect(renewedClaims.refreshable).toBe(true);
-	expect(renewedClaims.exp).toBeGreaterThanOrEqual(renewalStartedAt + tokenLifetimeSeconds);
-	expect(renewedClaims.exp).toBeLessThanOrEqual(
-		Math.floor(Date.now() / 1000) + tokenLifetimeSeconds
-	);
-	expect(refreshRequests).toBe(1);
+	const [renewal] = await Promise.all([
+		page.waitForResponse('**/api/collections/*/auth-refresh'),
+		renewSession(page)
+	]);
+	expect(renewal.status()).toBe(200);
 	await expect(netWorth).toContainText('$2,500');
 
-	// Hold a real successful response until after logout to exercise the credential commit race.
-	let releaseRefresh = () => {};
-	const refreshGate = new Promise<void>((resolve) => {
-		releaseRefresh = resolve;
-	});
-	await page.route('**/api/collections/users/auth-refresh', async (route) => {
-		const response = await route.fetch();
-		await refreshGate;
-		await route.fulfill({ response });
-	});
-	const pendingRenewal = page.waitForRequest('**/api/collections/users/auth-refresh');
-	await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-	await pendingRenewal;
-	await expect
-		.poll(() =>
-			page.evaluate(() => Number(document.documentElement.dataset.pendingVisibilityHandlers))
-		)
-		.toBeGreaterThan(0);
-	const logoutButton = page.getByRole('button', { name: 'Log out', exact: true });
-	if (!(await logoutButton.isVisible())) {
-		await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
-		await expect(logoutButton).toBeVisible();
-	}
-	await logoutButton.click();
+	const releaseRenewal = await holdRenewal(page);
+	await Promise.all([page.waitForRequest('**/api/collections/*/auth-refresh'), renewSession(page)]);
+	await logOut(page);
 	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
 
-	const lateResponse = page.waitForResponse('**/api/collections/users/auth-refresh');
-	releaseRefresh();
-	await lateResponse;
-	await expect
-		.poll(() => page.evaluate(() => document.documentElement.dataset.pendingVisibilityHandlers))
-		.toBe('0');
-	await expect.poll(() => page.evaluate(() => localStorage.getItem('pocketbase_auth'))).toBeNull();
+	await Promise.all([
+		page.waitForEvent('requestfinished', (request) => request.url().endsWith('/auth-refresh')),
+		releaseRenewal()
+	]);
+	await page.reload();
+	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
+	await expect(netWorth).not.toBeVisible();
+});
+
+test('another user signing in from a second tab replaces everything the first tab shows', async ({
+	page
+}) => {
+	const fabienne = await seedUserWithBalance('fabienne', 1500);
+	const gustave = await seedUser('gustave');
+	const checking = await seedAccount({
+		name: 'Gustave checking',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Checking',
+		owner: gustave.id
+	});
+	const balance = await seedAccountBalance({
+		account: checking.id,
+		owner: gustave.id,
+		asOf: new Date().toISOString(),
+		value: 40
+	});
+	const gustavePB = await getUserPB(gustave.email);
+	await captureRenewalTimer(page);
+	await page.goto('/');
+	await signIn(page, fabienne.email);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$1,500');
+
+	// The first tab is mid-renewal, and none of the next user's balances will load
+	const releaseRenewal = await holdRenewal(page);
+	await Promise.all([page.waitForRequest('**/api/collections/*/auth-refresh'), renewSession(page)]);
+	await page.route('**/api/collections/latestAccountBalances/records**', (route) =>
+		route.abort('failed')
+	);
+	const secondTab = await page.context().newPage();
+	await secondTab.goto('/');
+	await Promise.all([
+		page.waitForEvent('requestfailed', (request) =>
+			request.url().includes('/latestAccountBalances/')
+		),
+		secondTab.evaluate(
+			(session) => localStorage.setItem('pocketbase_auth', JSON.stringify(session)),
+			{ token: gustavePB.authStore.token, record: gustavePB.authStore.record }
+		)
+	]);
+	await expect(netWorth).toBeVisible();
+	await expect(netWorth).not.toContainText('$1,500');
+
+	await Promise.all([
+		page.waitForEvent('requestfinished', (request) => request.url().endsWith('/auth-refresh')),
+		releaseRenewal()
+	]);
+	await page.unroute('**/api/collections/latestAccountBalances/records**');
+	await expect(netWorth).toContainText('$40');
+
+	// Live updates now follow the second user
+	await gustavePB.collection('accountBalances').update(balance.id, { value: 55 });
+	await expect(netWorth).toContainText('$55');
+
+	// The saved session is still the second user's
+	await page.reload();
+	await expect(netWorth).toContainText('$55');
+});
+
+test('a late rejection of an old session does not end the one that replaced it', async ({
+	page
+}) => {
+	const lucienne = await seedUserWithBalance('lucienne', 310);
+	await page.goto('/');
+	await signIn(page, lucienne.email);
+	const signedInAt = Date.now();
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$310');
+
+	// Hold one request until the same person has signed in again, then reject it
+	let release = () => {};
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route(
+		'**/api/health',
+		async (route) => {
+			await gate;
+			await route.fulfill({
+				status: 401,
+				contentType: 'application/json',
+				body: JSON.stringify({ code: 401, message: 'Unknown token.', data: {} })
+			});
+		},
+		{ times: 1 }
+	);
+	await Promise.all([
+		page.waitForRequest('**/api/health'),
+		page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+	]);
+	// Tokens are stamped to the second, so an immediate login could be handed an identical one
+	await expect.poll(() => Date.now() - signedInAt).toBeGreaterThan(1000);
+	await logOut(page);
+	await signIn(page, lucienne.email);
+	await expect(netWorth).toContainText('$310');
+
+	await Promise.all([page.waitForResponse('**/api/health'), release()]);
+	await expect(netWorth).toContainText('$310');
+	await expect(page.getByText('Your session has expired')).not.toBeVisible();
+	await page.reload();
+	await expect(netWorth).toContainText('$310');
+});
+
+test('signing out in a second tab signs the first one out too', async ({ page }) => {
+	const thibault = await seedUserWithBalance('thibault', 640);
+	await page.goto('/');
+	await signIn(page, thibault.email);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$640');
+
+	const secondTab = await page.context().newPage();
+	await secondTab.goto('/');
+	await expect(secondTab.getByRole('region', { name: 'Net worth' })).toContainText('$640');
+	await logOut(secondTab);
+	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
+	await expect(netWorth).not.toBeVisible();
+});
+
+test('clearing site data returns to login instead of showing an empty ledger', async ({ page }) => {
+	const apolline = await seedUser('apolline');
+	const account = await seedAccount({
+		name: 'Rent account',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Checking',
+		owner: apolline.id
+	});
+	await seedAccountBalance({
+		account: account.id,
+		owner: apolline.id,
+		asOf: new Date().toISOString(),
+		value: 880
+	});
+	await page.goto('/');
+	await signIn(page, apolline.email);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$880');
+
+	// Browsers do not tell a page that its own storage was wiped
+	await page.evaluate(() => {
+		localStorage.clear();
+		document.dispatchEvent(new Event('visibilitychange'));
+	});
 	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
 	await expect(netWorth).not.toBeVisible();
 });

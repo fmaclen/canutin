@@ -2,9 +2,7 @@ import { getContext, setContext } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 
 import { getAccountsContext } from './accounts.svelte';
-import { getAuthContext } from './auth.svelte';
 import { getExchangeRatesContext } from './exchange-rates.svelte';
-import { logError } from './logger';
 import type { LatestSecurityBalancesResponse, SecuritiesResponse } from './pocketbase.schema';
 import type { PocketBaseContext } from './pocketbase.svelte';
 import { StaleSync } from './realtime-sync';
@@ -132,23 +130,19 @@ class SecuritiesContext {
 	// which is distinct from a known 0.
 	private latestBalances: LatestSecurityBalance[] = $state.raw([]);
 	private _pb: PocketBaseContext;
-	private _auth: ReturnType<typeof getAuthContext>;
 	private _accounts: ReturnType<typeof getAccountsContext>;
 	private _fx: ReturnType<typeof getExchangeRatesContext>;
 	private sync: StaleSync;
-	private _activeUserId = '';
-	private _isSubscribed = false;
-	private _teardownCallback = () => this.unsubscribeRealtime();
 
 	constructor(pb: PocketBaseContext) {
 		this._pb = pb;
-		this._auth = getAuthContext();
-		this._auth.registerRealtimeTeardown(this._teardownCallback);
 		this.sync = new StaleSync(pb, 'securities', 'refresh', (token) => this.refreshAll(token));
-		this._pb.registerRealtimeSync(this.sync);
+		// Views emit no realtime events, so latestSecurityBalances is refreshed off its base collection.
+		// Gaining or losing access to an account changes which holdings are readable without changing them.
+		this._pb.registerRealtimeSync(this.sync, ['securities', 'securityBalances', 'accountShares']);
 		this._accounts = getAccountsContext();
 		this._fx = getExchangeRatesContext();
-		this.init();
+		void this.sync.refreshNow();
 	}
 
 	getSecurity(id: string) {
@@ -180,33 +174,11 @@ class SecuritiesContext {
 		await this.sync.refreshNow();
 	}
 
-	private init() {
-		$effect(() => {
-			const userId = this._auth.currentUserId;
-			if (userId === this._activeUserId) return;
-			this.unsubscribeRealtime();
-			this.sync.cancel();
-			this._activeUserId = userId;
-			if (!userId) {
-				this.securities = [];
-				this.latestBalances = [];
-				this.positionsLoaded = false;
-				this.isLoading = false;
-				return;
-			}
-			this.isLoading = true;
-			this.positionsLoaded = false;
-			this.realtimeSubscribe(userId);
-			void this.sync.refreshNow();
-		});
-	}
-
 	// Realtime events and reconnects are pure invalidation signals: they never patch a payload into
 	// state, they only mark the store stale and schedule a full refetch. A security delete cascades
 	// to its securityBalances server-side, so the deleted rows are simply absent from the next
 	// snapshot - no epoch guard or buffered replay is needed to keep them gone.
 	private async refreshAll(token: number) {
-		const userId = this._auth.currentUserId;
 		try {
 			const [securities, latestBalances] = await Promise.all([
 				this._pb.authedClient.collection('securities').getFullList<SecuritiesResponse>({
@@ -217,7 +189,7 @@ class SecuritiesContext {
 					.collection('latestSecurityBalances')
 					.getFullList<LatestSecurityBalance>({ sort: 'id', requestKey: null })
 			]);
-			if (userId !== this._auth.currentUserId || !this.sync.isCurrent(token)) return;
+			if (!this.sync.isCurrent(token)) return;
 
 			this.securities = securities.toSorted((a, b) =>
 				a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
@@ -227,51 +199,12 @@ class SecuritiesContext {
 			// "We tried" is what unblocks the accounts projection, not "we succeeded": a failed refresh
 			// must not leave every account's balance waiting on positions forever. Whether the refresh
 			// actually caught up is tracked separately by the sync's stale flag, which keeps retrying.
-			if (userId === this._auth.currentUserId && this.sync.isCurrent(token)) {
+			if (this.sync.isCurrent(token)) {
 				this.positionsLoaded = true;
 				this._accounts.notifyBalancesChanged();
 				this.isLoading = false;
 			}
 		}
-	}
-
-	private realtimeSubscribe(userId = this._activeUserId) {
-		if (this._isSubscribed || !userId || userId !== this._activeUserId) return;
-
-		this._pb.authedClient
-			.collection('securities')
-			.subscribe('*', () => this.onRealtimeEvent(userId))
-			.catch((error) => {
-				if (userId === this._activeUserId) {
-					this._pb.handleSubscriptionError(error, 'securities', 'subscribe');
-				} else {
-					logError('securitiesStore', 'stale_subscription', error);
-				}
-			});
-		// Views emit no realtime events, so latestSecurityBalances is refreshed off its base collection.
-		this._pb.authedClient
-			.collection('securityBalances')
-			.subscribe('*', () => this.onRealtimeEvent(userId))
-			.catch((error) => {
-				if (userId === this._activeUserId) {
-					this._pb.handleSubscriptionError(error, 'securities', 'subscribe_balances');
-				} else {
-					logError('securitiesStore', 'stale_subscription', error);
-				}
-			});
-		this._isSubscribed = true;
-	}
-
-	private onRealtimeEvent(userId: string) {
-		if (!userId || userId !== this._activeUserId) return;
-		this.sync.invalidate();
-	}
-
-	private unsubscribeRealtime() {
-		if (!this._isSubscribed) return;
-		this._isSubscribed = false;
-		this._pb.authedClient.collection('securities').unsubscribe('*');
-		this._pb.authedClient.collection('securityBalances').unsubscribe('*');
 	}
 
 	private getLatestAccountBalanceRows() {
@@ -385,10 +318,7 @@ class SecuritiesContext {
 	}
 
 	dispose() {
-		this.sync.cancel();
-		this._auth.unregisterRealtimeTeardown(this._teardownCallback);
 		this._pb.unregisterRealtimeSync(this.sync);
-		this.unsubscribeRealtime();
 	}
 }
 

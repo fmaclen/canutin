@@ -1,17 +1,14 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { getAuthContext } from '$lib/auth.svelte';
 	import SplashScreen from '$lib/components/splash-screen.svelte';
 	import { getDemoContext } from '$lib/demo/demo.svelte';
 
-	const auth = getAuthContext();
 	const demo = getDemoContext();
 
 	let started = $state(false);
 
 	$effect(() => {
-		if (auth.isLoading) return;
 		if (started) return;
 		started = true;
 		runDemo();

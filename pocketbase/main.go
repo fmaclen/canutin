@@ -15,9 +15,9 @@ import (
 	"syscall"
 	"time"
 
-	validation "github.com/pocketbase/ozzo-validation/v4"
-	"github.com/pocketbase/pocketbase/apis"
-	"github.com/pocketbase/pocketbase/core"
+	validation "ganigeorgiev.com/pocketbase/ozzo-validation/v4"
+	"ganigeorgiev.com/pocketbase/pocketbase/apis"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 func deleteCurrencyExchangeRates(e *core.RecordEvent) error {
@@ -86,6 +86,16 @@ func main() {
 		registerPlaid(e.App)
 		registerTelemetry(e.App)
 
+		// A password prompt on the reverse proxy reaches here as Basic credentials. PocketBase would
+		// take them for an unknown token and answer 401, which locks people out of the admin UI.
+		e.Router.BindFunc(func(re *core.RequestEvent) error {
+			scheme, _, _ := strings.Cut(re.Request.Header.Get("Authorization"), " ")
+			if strings.EqualFold(scheme, "Basic") {
+				re.Request.Header.Del("Authorization")
+			}
+			return re.Next()
+		})
+
 		e.Router.GET("/api/canutin/config", func(re *core.RequestEvent) error {
 			ready, err := setupReady(e.App)
 			if err != nil {
@@ -98,16 +108,6 @@ func main() {
 				"plausibleDomain":    os.Getenv("PUBLIC_PLAUSIBLE_DOMAIN"),
 				"plausibleScriptUrl": os.Getenv("PUBLIC_PLAUSIBLE_SCRIPT_URL"),
 			})
-		})
-
-		// Frontends from two-service deployments, and tabs left open across the upgrade, still poll
-		// this path on the old API host.
-		e.Router.GET("/api/setup-status", func(re *core.RequestEvent) error {
-			ready, err := setupReady(e.App)
-			if err != nil {
-				return err
-			}
-			return re.JSON(200, map[string]bool{"ready": ready})
 		})
 
 		// Go lets the host's MIME table override its own, and on Windows any program can change that

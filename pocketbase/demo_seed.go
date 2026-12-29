@@ -7,7 +7,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 const demoMonthsInSet = 24

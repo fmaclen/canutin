@@ -105,17 +105,15 @@ test('anonymous and expired sessions cannot list or view unshared financial reco
 	// Use a server-signed token with real expiry; collection-wide token settings stay unchanged.
 	const admin = await getAdminPB();
 	const expired = await admin.collection('users').impersonate(sylvie.id, 1);
+	// Otherwise the SDK drops the token on its first 401 and carries on as an anonymous client
+	expired.autoClearAuthStore(false);
 	await expect.poll(() => expired.authStore.isValid).toBe(false);
 	await expect(expired.collection('users').authRefresh()).rejects.toMatchObject({ status: 401 });
 	const anonymous = new PocketBase(PB_URL);
-	const unauthenticatedClients = [
-		['anonymous', anonymous],
-		['expired', expired]
-	] as const;
-	for (const [session, client] of unauthenticatedClients) {
-		const accounts = await client.collection('accounts').getFullList({ filter });
-		expect(accounts, `${session} account filter`).toEqual([]);
-	}
+	expect(await anonymous.collection('accounts').getFullList({ filter })).toEqual([]);
+	await expect(expired.collection('accounts').getFullList({ filter })).rejects.toMatchObject({
+		status: 401
+	});
 
 	const records = [
 		['accounts', owned.id],
@@ -140,18 +138,19 @@ test('anonymous and expired sessions cannot list or view unshared financial reco
 			expect(ownedRecords.map((record) => record.id)).toEqual([id]);
 			await expect(authenticated.collection(collection).getOne(id)).resolves.toMatchObject({ id });
 
-			for (const [session, client] of unauthenticatedClients) {
-				const visibleRecords = await client.collection(collection).getFullList({
-					filter: `id='${id}'`
-				});
-				expect(visibleRecords, `${session} list`).toEqual([]);
-				await expect(
-					client.collection(collection).getOne(id),
-					`${session} view`
-				).rejects.toMatchObject({
-					status: 404
-				});
-			}
+			const anonymousRecords = await anonymous.collection(collection).getFullList({
+				filter: `id='${id}'`
+			});
+			expect(anonymousRecords).toEqual([]);
+			await expect(anonymous.collection(collection).getOne(id)).rejects.toMatchObject({
+				status: 404
+			});
+			await expect(
+				expired.collection(collection).getFullList({ filter: `id='${id}'` })
+			).rejects.toMatchObject({ status: 401 });
+			await expect(expired.collection(collection).getOne(id)).rejects.toMatchObject({
+				status: 401
+			});
 		});
 	}
 });

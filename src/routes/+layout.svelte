@@ -29,9 +29,6 @@
 		untrack(() => data.config?.demoEnabled ?? false)
 	);
 
-	pb.onAuthInvalidated = () => auth.invalidateSession();
-	pb.onSessionResume = () => auth.validateSession();
-
 	if (browser) {
 		initializeDisplayCurrency();
 		void initializeLocale();
