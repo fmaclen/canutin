@@ -102,12 +102,9 @@ class TransactionsContext {
 	private sync: StaleSync;
 	private labelsSync: StaleSync;
 	private _disposed = false;
-	private _unsubscribe: (() => void) | null = null;
-	private _unsubscribeLabels: (() => void) | null = null;
-	// Latest-wins guards for the two result slots a refresh commits into. They are separate because a
-	// page-only refetch must not discard an in-flight full refresh's summary commit.
+	// Latest-wins guard for the page slot, which a page-only refetch commits into without superseding
+	// an in-flight full refresh.
 	private _pageRefreshSequence = 0;
-	private _summaryRefreshSequence = 0;
 
 	private static readonly LOADING_DELAY_MS = 150;
 	private static readonly SEARCH_DEBOUNCE_MS = 300;
@@ -136,12 +133,12 @@ class TransactionsContext {
 		this.labelsSync = new StaleSync(pb, 'transactionLabels', 'refresh', (token) =>
 			this.refreshLabels(token)
 		);
-		this._pb.registerRealtimeSync(this.sync);
-		this._pb.registerRealtimeSync(this.labelsSync);
+		// Gaining or losing access to an account changes which rows are readable without changing them.
+		this._pb.registerRealtimeSync(this.sync, ['transactions', 'accountShares']);
+		this._pb.registerRealtimeSync(this.labelsSync, ['transactionLabels']);
 		this._accountsContext = getAccountsContext();
 		this._fx = getExchangeRatesContext();
 		this.syncFromUrl(false);
-		this.realtimeSubscribe();
 		void this.loadInitial();
 	}
 
@@ -418,7 +415,6 @@ class TransactionsContext {
 	// which keeps the store marked stale and retries until a refresh actually commits.
 	private async refreshTransactions(token: number) {
 		const pageRefreshId = ++this._pageRefreshSequence;
-		const summaryRefreshId = ++this._summaryRefreshSequence;
 		this.startLoadingDelay(token, pageRefreshId);
 
 		try {
@@ -435,7 +431,7 @@ class TransactionsContext {
 			// Client-paginated views slice the summary in memory, so there is no page request to make.
 			const pageRequest = this.usesClientPagination ? null : this.fetchPage();
 			const [pageList, summaryList] = await Promise.all([pageRequest, summaryRequest]);
-			if (!this.sync.isCurrent(token) || summaryRefreshId !== this._summaryRefreshSequence) return;
+			if (!this.sync.isCurrent(token)) return;
 			if (pageList && pageRefreshId === this._pageRefreshSequence) {
 				this.rawTransactions = pageList.items;
 				this.serverTotalItems = pageList.totalItems;
@@ -469,39 +465,6 @@ class TransactionsContext {
 			if (this.sync.isCurrent(token) && pageRefreshId === this._pageRefreshSequence)
 				this.isLoading = false;
 		}
-	}
-
-	// A transaction event is a pure invalidation signal: it marks the store stale and schedules the
-	// page/summary refetch rather than patching the event payload. It never touches the label
-	// dictionary, which no transaction mutation can change - a reconnect covers that separately.
-	private realtimeSubscribe() {
-		this._pb.authedClient
-			.collection('transactions')
-			.subscribe('*', () => this.sync.invalidate())
-			.then((unsubscribe) => {
-				if (this._disposed) unsubscribe();
-				else this._unsubscribe = unsubscribe;
-			})
-			.catch((error) =>
-				this._pb.handleSubscriptionError(error, 'transactions', 'subscribe_transactions')
-			);
-		this._pb.authedClient
-			.collection('transactionLabels')
-			.subscribe('*', () => this.labelsSync.invalidate())
-			.then((unsubscribe) => {
-				if (this._disposed) unsubscribe();
-				else this._unsubscribeLabels = unsubscribe;
-			})
-			.catch((error) =>
-				this._pb.handleSubscriptionError(error, 'transactionLabels', 'subscribe_labels')
-			);
-	}
-
-	private unsubscribeRealtime() {
-		this._unsubscribe?.();
-		this._unsubscribe = null;
-		this._unsubscribeLabels?.();
-		this._unsubscribeLabels = null;
 	}
 
 	private getPeriodRange(option: PeriodOption) {
@@ -910,9 +873,6 @@ class TransactionsContext {
 		this._pb.unregisterRealtimeSync(this.labelsSync);
 		if (this._searchDebounceTimer) clearTimeout(this._searchDebounceTimer);
 		this.clearLoadingDelay();
-		this.sync.cancel();
-		this.labelsSync.cancel();
-		this.unsubscribeRealtime();
 	}
 }
 

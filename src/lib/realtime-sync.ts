@@ -1,27 +1,6 @@
+import { ClientResponseError } from 'pocketbase';
+
 import { browser } from '$app/environment';
-
-// Monotonic latest-request guard. An async refresh takes a token from next() and bails as soon as
-// isCurrent(token) turns false because a newer refresh - or a supersede via bump() - advanced it.
-class RequestSequence {
-	private value = 0;
-
-	next() {
-		return ++this.value;
-	}
-
-	get current() {
-		return this.value;
-	}
-
-	isCurrent(token: number) {
-		return token === this.value;
-	}
-
-	// Advance without starting a request, superseding any in-flight refresh (e.g. on logout).
-	bump() {
-		this.value++;
-	}
-}
 
 // Trailing edge for a burst of realtime events, so a bulk import settles into one refetch.
 const DEBOUNCE_MS = 200;
@@ -31,9 +10,10 @@ const DEBOUNCE_MS = 200;
 const FIRST_RETRY_MS = 1000;
 const MAX_RETRY_MS = 30000;
 
-// The slice of PocketBaseContext a sync needs: a shared reachability probe and the deduped
-// connection-error toast. Structural so this module stays free of context imports.
+// The slice of PocketBaseContext a sync needs: a session check, a shared reachability probe and the
+// deduped connection-error toast. Structural so this module stays free of context imports.
 type SyncClient = {
+	hasSession: () => boolean;
 	probeBackend: () => Promise<boolean>;
 	handleConnectionError: (error: unknown, context: string, operation: string) => void;
 };
@@ -43,7 +23,9 @@ type SyncClient = {
 // Signals - realtime events, reconnects, `online`, `visibilitychange` - only mark a store stale and
 // poke its retry; none of them carries correctness on its own.
 export class StaleSync {
-	private sequence = new RequestSequence();
+	// Counts refreshes. One takes the next number and bails as soon as isCurrent(token) turns false,
+	// because a newer refresh, or a store going away, has moved the count on.
+	private sequence = 0;
 	private timer: ReturnType<typeof setTimeout> | null = null;
 	private isStale = false;
 	// Counts every "you may have missed something" signal. A refresh only clears the flag if no new
@@ -59,14 +41,14 @@ export class StaleSync {
 		private refresh: (token: number) => Promise<void>
 	) {}
 
-	// The epoch a refresh the store runs on its own must check, so it is dropped once a user change
-	// or a dispose has bumped the sequence.
+	// For a refresh the store runs on its own, so it is dropped once a full refresh or a dispose has
+	// superseded it.
 	get current() {
-		return this.sequence.current;
+		return this.sequence;
 	}
 
 	isCurrent(token: number) {
-		return this.sequence.isCurrent(token);
+		return token === this.sequence;
 	}
 
 	// A realtime event: the store may have missed something, and the event itself is evidence the
@@ -87,7 +69,8 @@ export class StaleSync {
 	// A "the backend may be reachable again" trigger. Only a store that knows it missed something
 	// does any work; the backoff restarts because the world just told us the network changed.
 	retryNow() {
-		if (!this.isStale) return;
+		// A store that has not started its first load has nothing to catch up on
+		if (!this.isStale || this.sequence === 0) return;
 		this.retryDelayMs = FIRST_RETRY_MS;
 		this.schedule(DEBOUNCE_MS, true);
 	}
@@ -104,7 +87,7 @@ export class StaleSync {
 	// or is going away.
 	cancel() {
 		this.clearTimer();
-		this.sequence.bump();
+		this.sequence++;
 		this.isStale = false;
 		this.markCount = 0;
 		this.retryDelayMs = FIRST_RETRY_MS;
@@ -114,7 +97,8 @@ export class StaleSync {
 		this.clearTimer();
 		this.timer = setTimeout(() => {
 			this.timer = null;
-			void this.run(gated);
+			// A refresh that ran meanwhile has already caught up
+			if (this.isStale) void this.run(gated);
 		}, delayMs);
 	}
 
@@ -130,29 +114,32 @@ export class StaleSync {
 			if (browser && document.hidden) return;
 			// One shared health probe gates the whole retry round, so a tick while the backend is
 			// unreachable costs a single small request instead of a doomed refetch per store.
-			const token = this.sequence.current;
+			const token = this.sequence;
 			const isReachable = await this.client.probeBackend();
 			// The store went away, or a newer refresh took over, while the probe was out
-			if (!this.sequence.isCurrent(token)) return;
+			if (!this.isCurrent(token)) return;
 			if (!isReachable) {
 				this.scheduleRetry();
 				return;
 			}
 		}
 
+		if (!this.client.hasSession()) return;
 		const marksAtStart = this.markCount;
-		const token = this.sequence.next();
+		const token = ++this.sequence;
 		try {
 			await this.refresh(token);
 			// A superseded run belongs to the newer run, which will clear or keep the flag itself.
 			// Re-marking here would resurrect staleness the newer run is about to resolve.
-			if (!this.sequence.isCurrent(token)) return;
+			if (!this.isCurrent(token)) return;
 			if (this.markCount === marksAtStart) this.isStale = false;
 			this.retryDelayMs = FIRST_RETRY_MS;
 		} catch (error) {
-			if (!this.sequence.isCurrent(token)) return;
+			if (!this.isCurrent(token)) return;
 			this.isStale = true;
 			this.client.handleConnectionError(error, this.context, this.operation);
+			// Asking again cannot turn a refusal into an answer; the next event or return still will ask
+			if (error instanceof ClientResponseError && error.status === 403) return;
 			this.scheduleRetry();
 		}
 	}

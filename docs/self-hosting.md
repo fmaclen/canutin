@@ -6,7 +6,7 @@ How to reach Canutin from other devices, keep it running, and change its setting
 
 By default only the computer running Canutin can reach it. To use it from other devices, serve it over HTTPS in one of two ways:
 
-- **With a reverse proxy**, send a whole domain such as `https://canutin.example.com` to `127.0.0.1:8090`. Forward every path, including `/api/` and `/_/`, and allow long-lived connections for realtime updates.
+- **With a reverse proxy**, send a whole domain such as `https://canutin.example.com` to `127.0.0.1:8090`. Forward every path, including `/api/` and `/_/`, and allow long-lived connections for realtime updates: they are quiet for up to 5 minutes at a time, so raise shorter idle timeouts, such as nginx's 60-second `proxy_read_timeout`.
 - **Without one**, run `./canutin serve canutin.example.com` on a server that domain points to. Canutin listens on ports 80 and 443 and gets its own certificate. On Linux, using those ports needs extra permission: `sudo setcap cap_net_bind_service=+ep canutin`, repeated after each upgrade.
 
 On a network you trust, `./canutin serve --http 0.0.0.0:8090` accepts connections from any device, without encryption.
@@ -14,6 +14,8 @@ On a network you trust, `./canutin serve --http 0.0.0.0:8090` accepts connection
 ## Protecting the admin UI
 
 The admin UI is reachable wherever the app is. To restrict it at your proxy, cover `/_`, `/_/*`, and `/api/collections/_superusers/*` on every domain that reaches Canutin. Leave the rest of `/api/` open, or the app stops working.
+
+Restrict them by IP address or VPN. A password prompt works only on `/_` and `/_/*`: the admin UI sends its own credentials to `/api/`, and the two cannot be combined.
 
 ## Running in the background
 

@@ -86,7 +86,7 @@
 			};
 
 			await pb.authedClient.collection('accountBalances').create(balanceData);
-			await accountsContext.refreshForCurrentUser();
+			await accountsContext.refresh();
 
 			toast.success(m.accounts_add_success());
 			await goto(resolve('/accounts'));

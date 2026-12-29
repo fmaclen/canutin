@@ -63,8 +63,7 @@ class ExchangeRatesContext {
 		this._auth = getAuthContext();
 		this._currencies = currencies;
 		this.sync = new StaleSync(pb, 'exchange_rates', 'refresh', (token) => this.refreshAll(token));
-		this._pb.registerRealtimeSync(this.sync);
-		this.realtimeSubscribe();
+		this._pb.registerRealtimeSync(this.sync, ['exchangeRates']);
 		void this.sync.refreshNow();
 	}
 
@@ -85,17 +84,6 @@ class ExchangeRatesContext {
 			// waiting out the retry backoff. isLoaded stays false until a fetch actually succeeds.
 			if (this.sync.isCurrent(token)) this.isLoading = false;
 		}
-	}
-
-	private realtimeSubscribe() {
-		this._pb.authedClient
-			.collection('exchangeRates')
-			.subscribe('*', () => this.sync.invalidate())
-			.catch((error) => this._pb.handleSubscriptionError(error, 'exchange_rates', 'subscribe'));
-	}
-
-	private unsubscribeRealtime() {
-		this._pb.authedClient.collection('exchangeRates').unsubscribe('*');
 	}
 
 	get records() {
@@ -160,9 +148,7 @@ class ExchangeRatesContext {
 	}
 
 	dispose() {
-		this.sync.cancel();
 		this._pb.unregisterRealtimeSync(this.sync);
-		this.unsubscribeRealtime();
 	}
 }
 

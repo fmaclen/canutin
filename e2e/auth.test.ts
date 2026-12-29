@@ -203,7 +203,19 @@ test('another user signing in from a second tab replaces everything the first ta
 	page
 }) => {
 	const fabienne = await seedUserWithBalance('fabienne', 1500);
-	const gustave = await seedUserWithBalance('gustave', 40);
+	const gustave = await seedUser('gustave');
+	const checking = await seedAccount({
+		name: 'Gustave checking',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Checking',
+		owner: gustave.id
+	});
+	const balance = await seedAccountBalance({
+		account: checking.id,
+		owner: gustave.id,
+		asOf: new Date().toISOString(),
+		value: 40
+	});
 	const gustavePB = await getUserPB(gustave.email);
 	await captureRenewalTimer(page);
 	await page.goto('/');
@@ -238,7 +250,98 @@ test('another user signing in from a second tab replaces everything the first ta
 	await page.unroute('**/api/collections/latestAccountBalances/records**');
 	await expect(netWorth).toContainText('$40');
 
+	// Live updates now follow the second user
+	await gustavePB.collection('accountBalances').update(balance.id, { value: 55 });
+	await expect(netWorth).toContainText('$55');
+
 	// The saved session is still the second user's
 	await page.reload();
-	await expect(netWorth).toContainText('$40');
+	await expect(netWorth).toContainText('$55');
+});
+
+test('a late rejection of an old session does not end the one that replaced it', async ({
+	page
+}) => {
+	const lucienne = await seedUserWithBalance('lucienne', 310);
+	await page.goto('/');
+	await signIn(page, lucienne.email);
+	const signedInAt = Date.now();
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$310');
+
+	// Hold one request until the same person has signed in again, then reject it
+	let release = () => {};
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route(
+		'**/api/health',
+		async (route) => {
+			await gate;
+			await route.fulfill({
+				status: 401,
+				contentType: 'application/json',
+				body: JSON.stringify({ code: 401, message: 'Unknown token.', data: {} })
+			});
+		},
+		{ times: 1 }
+	);
+	await Promise.all([
+		page.waitForRequest('**/api/health'),
+		page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+	]);
+	// Tokens are stamped to the second, so an immediate login could be handed an identical one
+	await expect.poll(() => Date.now() - signedInAt).toBeGreaterThan(1000);
+	await logOut(page);
+	await signIn(page, lucienne.email);
+	await expect(netWorth).toContainText('$310');
+
+	await Promise.all([page.waitForResponse('**/api/health'), release()]);
+	await expect(netWorth).toContainText('$310');
+	await expect(page.getByText('Your session has expired')).not.toBeVisible();
+	await page.reload();
+	await expect(netWorth).toContainText('$310');
+});
+
+test('signing out in a second tab signs the first one out too', async ({ page }) => {
+	const thibault = await seedUserWithBalance('thibault', 640);
+	await page.goto('/');
+	await signIn(page, thibault.email);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$640');
+
+	const secondTab = await page.context().newPage();
+	await secondTab.goto('/');
+	await expect(secondTab.getByRole('region', { name: 'Net worth' })).toContainText('$640');
+	await logOut(secondTab);
+	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
+	await expect(netWorth).not.toBeVisible();
+});
+
+test('clearing site data returns to login instead of showing an empty ledger', async ({ page }) => {
+	const apolline = await seedUser('apolline');
+	const account = await seedAccount({
+		name: 'Rent account',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Checking',
+		owner: apolline.id
+	});
+	await seedAccountBalance({
+		account: account.id,
+		owner: apolline.id,
+		asOf: new Date().toISOString(),
+		value: 880
+	});
+	await page.goto('/');
+	await signIn(page, apolline.email);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$880');
+
+	// Browsers do not tell a page that its own storage was wiped
+	await page.evaluate(() => {
+		localStorage.clear();
+		document.dispatchEvent(new Event('visibilitychange'));
+	});
+	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
+	await expect(netWorth).not.toBeVisible();
 });

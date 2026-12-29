@@ -92,15 +92,11 @@ class AssetsContext {
 		this._pb = pb;
 		this._auth = getAuthContext();
 		this.sync = new StaleSync(pb, 'assets', 'refresh', (token) => this.refreshAll(token));
-		this._pb.registerRealtimeSync(this.sync);
+		// Views emit no realtime events, so latestAssetBalances is refreshed off its base collection.
+		this._pb.registerRealtimeSync(this.sync, ['assets', 'assetBalances', 'assetShares']);
 		this._fx = getExchangeRatesContext();
 		this.balanceTypesContext = balanceTypesContext;
-		this.realtimeSubscribe();
 		void this.sync.refreshNow();
-	}
-
-	private get currentUserId() {
-		return this._auth.currentUserId;
 	}
 
 	getTypeName(id: string) {
@@ -113,13 +109,13 @@ class AssetsContext {
 
 	getIncomingShare(assetId: string) {
 		return this.shares.find(
-			(share) => share.asset === assetId && share.recipient === this.currentUserId
+			(share) => share.asset === assetId && share.recipient === this._auth.currentUserId
 		);
 	}
 
 	getGrantedShares(assetId: string) {
 		return this.shares
-			.filter((share) => share.asset === assetId && share.grantedBy === this.currentUserId)
+			.filter((share) => share.asset === assetId && share.grantedBy === this._auth.currentUserId)
 			.sort((a, b) => a.recipientEmail.localeCompare(b.recipientEmail));
 	}
 
@@ -155,7 +151,7 @@ class AssetsContext {
 	// changes, and cross-asset balance reassignments all resolve for free because the fresh snapshot
 	// reflects the database as-is.
 	private async refreshAll(token: number) {
-		const userId = this.currentUserId;
+		const userId = this._auth.currentUserId;
 		try {
 			const [shares, assets, balances] = await Promise.all([
 				this._pb.authedClient.collection('assetShares').getFullList<AssetSharesResponse>({
@@ -197,28 +193,6 @@ class AssetsContext {
 		}
 	}
 
-	private realtimeSubscribe() {
-		this._pb.authedClient
-			.collection('assets')
-			.subscribe('*', () => this.sync.invalidate())
-			.catch((error) => this._pb.handleSubscriptionError(error, 'assets', 'subscribe_assets'));
-		// Views emit no realtime events, so latestAssetBalances is refreshed off its base collection.
-		this._pb.authedClient
-			.collection('assetBalances')
-			.subscribe('*', () => this.sync.invalidate())
-			.catch((error) => this._pb.handleSubscriptionError(error, 'assets', 'subscribe_balances'));
-		this._pb.authedClient
-			.collection('assetShares')
-			.subscribe('*', () => this.sync.invalidate())
-			.catch((error) => this._pb.handleSubscriptionError(error, 'assets', 'subscribe_shares'));
-	}
-
-	private unsubscribeRealtime() {
-		this._pb.authedClient.collection('assets').unsubscribe('*');
-		this._pb.authedClient.collection('assetBalances').unsubscribe('*');
-		this._pb.authedClient.collection('assetShares').unsubscribe('*');
-	}
-
 	private computeBalanceData(
 		balance: Pick<AssetBalancesResponse, 'asOf' | 'bookValue' | 'marketValue'>,
 		perspective: AssetSharesPerspectiveOptions,
@@ -254,7 +228,7 @@ class AssetsContext {
 
 	private toAssetWithBalance(asset: AssetsResponse, rawBalanceData: LatestAssetBalance) {
 		const incomingShare = this.getIncomingShare(asset.id);
-		const isOwner = asset.owner === this.currentUserId;
+		const isOwner = asset.owner === this._auth.currentUserId;
 		const perspective = isOwner
 			? AssetSharesPerspectiveOptions.NORMAL
 			: (incomingShare?.perspective ?? AssetSharesPerspectiveOptions.NORMAL);
@@ -290,9 +264,7 @@ class AssetsContext {
 	}
 
 	dispose() {
-		this.sync.cancel();
 		this._pb.unregisterRealtimeSync(this.sync);
-		this.unsubscribeRealtime();
 	}
 }
 

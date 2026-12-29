@@ -110,16 +110,6 @@ func main() {
 			})
 		})
 
-		// Frontends from two-service deployments, and tabs left open across the upgrade, still poll
-		// this path on the old API host.
-		e.Router.GET("/api/setup-status", func(re *core.RequestEvent) error {
-			ready, err := setupReady(e.App)
-			if err != nil {
-				return err
-			}
-			return re.JSON(200, map[string]bool{"ready": ready})
-		})
-
 		// Go lets the host's MIME table override its own, and on Windows any program can change that
 		// table in the registry. Browsers refuse scripts and styles sent with the wrong type, so the
 		// types the app depends on are set here. Go does not know .webmanifest at all.

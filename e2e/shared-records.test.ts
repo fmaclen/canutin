@@ -6,6 +6,7 @@ import {
 } from '../src/lib/pocketbase.schema';
 import { goToEditTab, goToPageViaSidebar, goToRecordDetail, signIn } from './playwright.helpers';
 import {
+	getAdminPB,
 	getUserPB,
 	seedAccount,
 	seedAccountBalance,
@@ -13,6 +14,8 @@ import {
 	seedAsset,
 	seedAssetBalance,
 	seedAssetShare,
+	seedSecurity,
+	seedSecurityBalance,
 	seedTransaction,
 	seedUser
 } from './pocketbase.helpers';
@@ -609,4 +612,47 @@ test('shared account reconciles after the browser goes offline and back online',
 	await emulateOffline(false);
 	await expect(checkingRow).toContainText('$4,200.00');
 	await expect(page.getByRole('row', { name: /Offline savings/ })).toContainText('$900.00');
+});
+
+test('sharing an investment account shows its existing holdings and transactions right away', async ({
+	page
+}) => {
+	const roderick = await seedUser('roderick');
+	const winifred = await seedUser('winifred');
+	const brokerage = await seedAccount({
+		name: 'Family brokerage',
+		balanceGroup: AccountsBalanceGroupOptions.INVESTMENT,
+		owner: roderick.id,
+		balanceType: 'Brokerage'
+	});
+	const security = await seedSecurity({ name: 'Family fund', owner: roderick.id });
+	await seedSecurityBalance({
+		account: brokerage.id,
+		security: security.id,
+		owner: roderick.id,
+		asOf: new Date().toISOString(),
+		quantity: 5,
+		price: 100,
+		value: 500
+	});
+
+	await page.goto('/');
+	await signIn(page, winifred.email);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$0');
+
+	const share = await seedAccountShare({
+		account: brokerage.id,
+		recipient: winifred.id,
+		recipientEmail: winifred.email,
+		grantedBy: roderick.id,
+		accessRole: 'VIEWER',
+		perspective: 'NORMAL',
+		includeInNetWorth: true
+	});
+	await expect(netWorth).toContainText('$500');
+
+	const admin = await getAdminPB();
+	await admin.collection('accountShares').delete(share.id);
+	await expect(netWorth).not.toContainText('$500');
 });

@@ -17,7 +17,6 @@
 	import SectionTitle from '$lib/components/section-title.svelte';
 	import Section from '$lib/components/section.svelte';
 	import TimeSeriesChart from '$lib/components/time-series-chart.svelte';
-	import { logError } from '$lib/logger';
 	import { m } from '$lib/paraglide/messages';
 	import type {
 		AccountBalancesResponse,
@@ -244,7 +243,6 @@
 	}
 
 	const sync = new StaleSync(pb, 'trends', 'refresh_balances', (token) => refresh(token));
-	let disposed = false;
 	let lastIncludedSignature = '';
 
 	async function refresh(token: number) {
@@ -357,7 +355,7 @@
 				)
 			]);
 
-		if (disposed || !sync.isCurrent(token)) return;
+		if (!sync.isCurrent(token)) return;
 
 		const accountBalances = trimBalances(
 			[...accountBalancesPrevious, ...accountBalancesRange]
@@ -408,39 +406,9 @@
 		bootstrapped = true;
 	}
 
-	function invalidate() {
-		if (disposed) return;
-		sync.invalidate();
-	}
-
 	$effect(() => {
-		const unsubscribes: Array<() => void> = [];
-		pb.registerRealtimeSync(sync);
-		function addSubscription(subscription: Promise<() => void>) {
-			subscription
-				.then((unsubscribe) => {
-					if (disposed) {
-						unsubscribe();
-						return;
-					}
-					unsubscribes.push(unsubscribe);
-				})
-				.catch((error) => {
-					if (disposed) logError('trends', 'stale_subscription', error);
-					else pb.handleSubscriptionError(error, 'trends', 'subscribe_balances');
-				});
-		}
-
-		addSubscription(pb.authedClient.collection('accountBalances').subscribe('*', invalidate));
-		addSubscription(pb.authedClient.collection('securityBalances').subscribe('*', invalidate));
-		addSubscription(pb.authedClient.collection('assetBalances').subscribe('*', invalidate));
-
-		return () => {
-			disposed = true;
-			sync.cancel();
-			pb.unregisterRealtimeSync(sync);
-			for (const unsubscribe of unsubscribes) unsubscribe();
-		};
+		pb.registerRealtimeSync(sync, ['accountBalances', 'securityBalances', 'assetBalances']);
+		return () => pb.unregisterRealtimeSync(sync);
 	});
 
 	// Defer the bootstrap refresh until the accounts and assets contexts have finished their
@@ -460,7 +428,7 @@
 		const refreshStarted = sync.current > 0;
 		lastIncludedSignature = signature;
 		if (!bootstrapped && !refreshStarted) return;
-		invalidate();
+		sync.invalidate();
 	});
 
 	const isEmpty = $derived(!rawAccounts.length && !rawAssets.length);

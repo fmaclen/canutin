@@ -52,10 +52,9 @@ class TradesContext {
 	private _searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 	private _loadingDelayTimer: ReturnType<typeof setTimeout> | null = null;
 	private sync: StaleSync;
-	// Latest-wins guards for the two result slots a refresh commits into. They are separate because a
-	// page-only refetch must not discard an in-flight full refresh's summary commit.
+	// Latest-wins guard for the page slot, which a page-only refetch commits into without superseding
+	// an in-flight full refresh.
 	private _pageRefreshSequence = 0;
-	private _summaryRefreshSequence = 0;
 
 	private static readonly LOADING_DELAY_MS = 150;
 	private static readonly SEARCH_DEBOUNCE_MS = 300;
@@ -78,11 +77,11 @@ class TradesContext {
 		this.sync = new StaleSync(pb, 'securityTransactions', 'refresh', (token) =>
 			this.refreshTransactions(token)
 		);
-		this._pb.registerRealtimeSync(this.sync);
+		// Gaining or losing access to an account changes which rows are readable without changing them.
+		this._pb.registerRealtimeSync(this.sync, ['securityTransactions', 'accountShares']);
 		this._accountsContext = getAccountsContext();
 		this._securitiesContext = getSecuritiesContext();
 		this.syncFromUrl(false);
-		this.realtimeSubscribe();
 		void this.sync.refreshNow();
 	}
 
@@ -283,7 +282,6 @@ class TradesContext {
 	// Errors propagate to the sync, which keeps the store marked stale and retries until one commits.
 	private async refreshTransactions(token: number) {
 		const pageRefreshId = ++this._pageRefreshSequence;
-		const summaryRefreshId = ++this._summaryRefreshSequence;
 		this.startLoadingDelay(token, pageRefreshId);
 
 		try {
@@ -298,7 +296,7 @@ class TradesContext {
 					batch: 200,
 					requestKey: null
 				});
-			if (!this.sync.isCurrent(token) || summaryRefreshId !== this._summaryRefreshSequence) return;
+			if (!this.sync.isCurrent(token)) return;
 			if (pageRefreshId === this._pageRefreshSequence) {
 				const start = (requestedPage - 1) * this.pageSize;
 				this.rawTransactions = summaryList.slice(start, start + this.pageSize);
@@ -341,21 +339,6 @@ class TradesContext {
 			if (this.sync.isCurrent(token) && pageRefreshId === this._pageRefreshSequence)
 				this.isLoading = false;
 		}
-	}
-
-	// A trade event or a realtime reconnect is a pure invalidation signal: it marks the store stale
-	// and schedules the page/summary refetch rather than patching the payload into the cached rows.
-	private realtimeSubscribe() {
-		this._pb.authedClient
-			.collection('securityTransactions')
-			.subscribe('*', () => this.sync.invalidate())
-			.catch((error) =>
-				this._pb.handleSubscriptionError(error, 'securityTransactions', 'subscribe_transactions')
-			);
-	}
-
-	private unsubscribeRealtime() {
-		this._pb.authedClient.collection('securityTransactions').unsubscribe('*');
 	}
 
 	private get currentUrl() {
@@ -554,8 +537,6 @@ class TradesContext {
 		this._pb.unregisterRealtimeSync(this.sync);
 		if (this._searchDebounceTimer) clearTimeout(this._searchDebounceTimer);
 		this.clearLoadingDelay();
-		this.sync.cancel();
-		this.unsubscribeRealtime();
 	}
 }
 

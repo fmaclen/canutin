@@ -36,8 +36,7 @@ class CurrenciesContext {
 	constructor(pb: PocketBaseContext) {
 		this._pb = pb;
 		this.sync = new StaleSync(pb, 'currencies', 'refresh', (token) => this.refreshAll(token));
-		this._pb.registerRealtimeSync(this.sync);
-		this.realtimeSubscribe();
+		this._pb.registerRealtimeSync(this.sync, ['currencies']);
 		void this.sync.refreshNow();
 	}
 
@@ -60,17 +59,6 @@ class CurrenciesContext {
 			// waiting out the retry backoff. isLoaded stays false until a fetch actually succeeds.
 			if (this.sync.isCurrent(token)) this.isLoading = false;
 		}
-	}
-
-	private realtimeSubscribe() {
-		this._pb.authedClient
-			.collection('currencies')
-			.subscribe('*', () => this.sync.invalidate())
-			.catch((error) => this._pb.handleSubscriptionError(error, 'currencies', 'subscribe'));
-	}
-
-	private unsubscribeRealtime() {
-		this._pb.authedClient.collection('currencies').unsubscribe('*');
 	}
 
 	get currencies() {
@@ -98,9 +86,7 @@ class CurrenciesContext {
 	}
 
 	dispose() {
-		this.sync.cancel();
 		this._pb.unregisterRealtimeSync(this.sync);
-		this.unsubscribeRealtime();
 	}
 }
 

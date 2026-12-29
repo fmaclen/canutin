@@ -44,16 +44,16 @@ Every realtime store must satisfy all seven. A store lives for one user: the aut
 when the user changes, so a store never handles a user change itself. `src/lib/securities.svelte.ts` is the reference shape;
 `src/lib/realtime-sync.ts` holds the one canonical helper, `StaleSync`.
 
-1. **Subscribe before the initial fetch.** Subscribe in the constructor _before_ issuing the first
-   refresh, so no event is missed during the fetch window.
-2. **Event → `sync.invalidate()`.** A realtime event marks the store stale and schedules the refetch
-   on the shared 200ms trailing debounce. Bursts coalesce to one refetch.
-3. **One `StaleSync` per independently-stale collection, registered with the registry.** Construct it
-   with `new StaleSync(pb, context, operation, (token) => this.refreshAll(token))` and register it via
-   `pb.registerRealtimeSync(sync)`, so a dropped socket marks it stale and a restored one retries it.
-   Most stores need exactly one; add a second only when two collections go stale independently
-   (`transactions.svelte.ts` keeps its label dictionary separate, because a transaction mutation can
-   never change labels).
+1. **Register before the initial fetch.** Call `pb.registerRealtimeSync(sync, collections)` in the
+   constructor, then issue the first refresh.
+2. **Name every collection that can change the snapshot.** Any event on them marks the store stale and
+   schedules the refetch on the shared 200ms trailing debounce, so bursts coalesce. Views emit no events;
+   name their base collection. Include `accountShares` when access to an account decides which rows are
+   readable, because gaining access changes nothing else.
+3. **One `StaleSync` per independently-stale collection.** Construct it with
+   `new StaleSync(pb, context, operation, (token) => this.refreshAll(token))`. Most stores need exactly
+   one; add a second only when two collections go stale independently (`transactions.svelte.ts` keeps its
+   label dictionary separate, because a transaction mutation can never change labels).
 4. **Latest-request-wins commit.** The refresh function receives the run's token; on _every_ path that
    touches state — the success commit and any `finally` — re-check `sync.isCurrent(token)` and bail if it
    fails. This is what makes an event arriving mid-fetch safe: the stale in-flight fetch is discarded
@@ -64,8 +64,9 @@ when the user changes, so a store never handles a user change itself. `src/lib/s
 5. **Whole-cache replace, never event-payload patching.** A refresh replaces the entire cache from the
    fresh snapshot. Never upsert, merge, or read `e.record` into state. Deletes and cascades are handled
    for free — the removed rows are simply absent from the next snapshot.
-6. **Complete dispose.** `dispose()` must: call `sync.cancel()` (cancels the pending run, supersedes
-   any in-flight refresh, clears the flag), unregister the sync, and unsubscribe the specific collection topics (never `realtime.unsubscribe()`).
+6. **Complete dispose.** `dispose()` calls `pb.unregisterRealtimeSync(sync)`, which supersedes any run in
+   flight and removes only that store's own listeners. Never unsubscribe a whole topic: another store, or
+   the next user's, may be watching it.
 7. **`isLoading` covers only the first load.** It starts `true` and turns `false` on the guarded commit;
    invalidations refetch silently.
 
@@ -87,12 +88,9 @@ stale and retries on its own backoff (first at ~1s, doubling, capped at 30s, pau
 hidden). The registry's triggers only make convergence _faster_; none of them is load-bearing for
 correctness.
 
-- **`onDisconnect` with active subscriptions → mark every registered store stale.** The moment the
-  socket drops, everything is possibly stale, and the flag survives until a refetch commits.
-- **`PB_CONNECT` → retry the stale stores.** The most precise "backend is reachable again" signal
-  there is. After a drop or a failed attempt it first marks every store stale again, because a refetch that committed
-  while the socket was down missed whatever changed before the reconnect. An initial connect
-  that succeeds follows neither, so it costs nothing.
+- **`PB_CONNECT` → mark every registered store stale and retry.** Events are never replayed, so every new
+  connection means something may have been missed. That includes the first: a store loads without waiting
+  for the server to start sending events.
 - **Saved session changes → the SDK replaces the connection.** Every renewal, login and logout does
   this, and the SDK gives up if that one attempt fails. `connectRealtime` joins the attempt and retries
   every 2 seconds while anyone is signed in.

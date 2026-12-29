@@ -50,6 +50,8 @@ test('shows auth error toast when session expires', async ({ page }) => {
 	await expect(page.getByText('Your session has expired')).not.toBeVisible();
 	await expect(page).not.toHaveURL('/auth');
 
+	// Leave the app first, so the page being replaced cannot be the one that gets rejected
+	await page.goto('about:blank');
 	await page.route('**/api/collections/**', (route) => {
 		route.fulfill({
 			status: 401,
@@ -62,7 +64,7 @@ test('shows auth error toast when session expires', async ({ page }) => {
 		});
 	});
 
-	await page.reload();
+	await page.goto('/');
 	await expect(page).toHaveURL('/auth');
 	await expect(page.getByRole('button', { name: 'Log in' })).toBeVisible();
 	await expect(
@@ -112,7 +114,7 @@ test('forces logout without reload when a request returns 401 mid-session', asyn
 		});
 	});
 
-	await goToPageViaSidebar(page, 'Transactions');
+	await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
 	await expect(page).toHaveURL('/auth');
 	await expect(page.getByRole('button', { name: 'Log in' })).toBeVisible();
 	await expect(
@@ -139,7 +141,7 @@ test('stays signed in when a request is refused with a 403', async ({ page }) =>
 
 	await goToPageViaSidebar(page, 'Transactions');
 	await expect(
-		page.locator('[data-sonner-toast]', { hasText: "Can't connect to the database server" })
+		page.locator('[data-sonner-toast]', { hasText: "You don't have access to this data" })
 	).toBeVisible();
 	await expect(page).toHaveURL('/transactions');
 	await expect(page.getByText('Your session has expired')).not.toBeVisible();

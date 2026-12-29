@@ -11,18 +11,18 @@ Canutin uses PocketBase's built-in `users` auth collection. The frontend auth st
 
 ## Key Files
 
-| File                            | Purpose                                   |
-| ------------------------------- | ----------------------------------------- |
-| `src/lib/auth.svelte.ts`        | Auth context store (login, logout, state) |
-| `src/lib/pocketbase.svelte.ts`  | PocketBase client wrapper                 |
-| `src/routes/(guest)/auth/`      | Login and signup pages                    |
-| `src/routes/auth-guard.svelte`  | Protected route guard                     |
-| `src/routes/(guest)/+layout.ts` | Guest route layout                        |
+| File                                | Purpose                                   |
+| ----------------------------------- | ----------------------------------------- |
+| `src/lib/auth.svelte.ts`            | Auth context store (login, logout, state) |
+| `src/lib/pocketbase.svelte.ts`      | PocketBase client wrapper                 |
+| `src/routes/(guest)/auth/`          | Login and signup pages                    |
+| `src/routes/auth-guard.svelte`      | Protected route guard                     |
+| `src/routes/(guest)/+layout.svelte` | Guest route layout                        |
 
 ## Collections
 
 - `users` — PocketBase auth collection. Email + password with `emailVisibility` controlled per record.
-- `_superusers` — PocketBase built-in superadmin collection (dev only).
+- `_superusers` — PocketBase built-in administrators, who sign in at `/_/`. Never used by the app itself.
 
 Types are generated in `src/lib/pocketbase.schema.ts`.
 
@@ -41,7 +41,7 @@ Types are generated in `src/lib/pocketbase.schema.ts`.
 ## Signup Flow
 
 1. User submits email + password + confirmation.
-2. `pb.collection('users').create(...)` then `authWithPassword` to immediately log in.
+2. `pb.collection('users').create(...)`, then the user is sent to the login page.
 
 ## Saved sessions
 
@@ -51,14 +51,19 @@ another tab. Never copy session state anywhere else.
 
 - **Per-user screens.** The guard rebuilds the whole app when `currentUserId` changes, so a store lives
   for exactly one user and needs no user-change handling. A renewal keeps the ID and rebuilds nothing.
+  Svelte builds the next user's app before destroying the previous one, so the two briefly overlap:
+  clean up only what you own, and tag anything kept in a module with its user, as `link-session` does.
 - **Renewal.** User tokens last 14 days. The SDK renews once, about 6 seconds before expiry, if the tab is
   open and awake then. Otherwise the user logs in again; opening the app does not extend a session.
 - **Expired or revoked.** The SDK drops an expired token at startup and clears the session on any 401,
   including health checks and realtime subscriptions. PocketBase checks the token on every route.
+- **Wiped storage.** Clearing site data removes the token without the SDK noticing, and PocketBase answers
+  signed-out requests with empty lists. `hasSession()` ends the session before a store refreshes.
 - **403 is not a session problem.** The user is signed in but not allowed to do that, so they stay in.
 - **Late responses.** The SDK acts on every response however late: a renewal would restore a session after
   logout, and an old 401 would end the next user's. The `afterSend` hook in `pocketbase.svelte.ts`
-  rejects any response whose request was sent as someone other than the current user. Send
+  rejects any response whose request was sent as someone other than the current user, and any 401 for a
+  token that has since been replaced. Send
   authenticated requests through the SDK, never raw `fetch`, or they skip both this and the 401 handling.
 
 Only `getAdminPB` and `pb-import.ts` turn renewal off, because its timer keeps a one-shot command from

@@ -434,6 +434,7 @@
 	"error_connection_failed": "Can't connect to the database server",
 	"error_subscription_failed": "Lost connection to live updates",
 	"error_auth_failed": "Your session has expired",
+	"error_forbidden": "You don't have access to this data",
 	"transactions_add_page_title": "Add transaction",
 	"transactions_edit_page_title": "Edit transaction",
 	"transactions_label_description": "Description",

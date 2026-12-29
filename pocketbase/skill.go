@@ -115,8 +115,6 @@ const skillCustomEndpointsSection = "## Custom endpoints\n\n" +
 	"`{ setupReady, demoEnabled, plausibleDomain, plausibleScriptUrl }`. " +
 	"`setupReady` indicates whether an administrator has been provisioned. " +
 	"The remaining fields expose the demo flag and public analytics settings from the running server; no credentials are returned.\n" +
-	"- `GET /api/setup-status` — public, no body. Returns `{ \"ready\": bool }`, the same value as " +
-	"`setupReady` above, for clients that predate `/api/canutin/config`.\n" +
 	"- `POST /api/canutin/import` — requires any authenticated token. Body is an import " +
 	"payload with a required `sessionLabel` and optional per-collection arrays; the exact field " +
 	"shape of each array is generated under **Import payload shape** below. At least one quote is " +

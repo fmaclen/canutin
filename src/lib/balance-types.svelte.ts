@@ -13,8 +13,7 @@ class BalanceTypesContext {
 	constructor(pb: PocketBaseContext) {
 		this._pb = pb;
 		this.sync = new StaleSync(pb, 'balance_types', 'refresh', (token) => this.refreshAll(token));
-		this._pb.registerRealtimeSync(this.sync);
-		this.realtimeSubscribe();
+		this._pb.registerRealtimeSync(this.sync, ['balanceTypes']);
 		void this.sync.refreshNow();
 	}
 
@@ -28,17 +27,6 @@ class BalanceTypesContext {
 		const map: Record<string, BalanceTypesResponse> = {};
 		for (const bt of list) map[bt.id] = bt;
 		this.byId = map;
-	}
-
-	private realtimeSubscribe() {
-		this._pb.authedClient
-			.collection('balanceTypes')
-			.subscribe('*', () => this.sync.invalidate())
-			.catch((error) => this._pb.handleSubscriptionError(error, 'balance_types', 'subscribe'));
-	}
-
-	private unsubscribeRealtime() {
-		this._pb.authedClient.collection('balanceTypes').unsubscribe('*');
 	}
 
 	getName(id: string | undefined | null) {
@@ -73,9 +61,7 @@ class BalanceTypesContext {
 	}
 
 	dispose() {
-		this.sync.cancel();
 		this._pb.unregisterRealtimeSync(this.sync);
-		this.unsubscribeRealtime();
 	}
 }
 

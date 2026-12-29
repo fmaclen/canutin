@@ -47,8 +47,6 @@ class CashflowContext {
 	private _fx: ReturnType<typeof getExchangeRatesContext>;
 	private _accountsContext: ReturnType<typeof getAccountsContext>;
 	private sync: StaleSync;
-	private _unsubscribe: (() => void) | null = null;
-	private _disposed = false;
 	private _recomputeAllInFlight = 0;
 	private _transactionsById = new SvelteMap<string, TransactionsResponse>();
 	private _activeWindow: CashflowWindow | null = null;
@@ -58,15 +56,14 @@ class CashflowContext {
 	constructor(pb: PocketBaseContext) {
 		this._pb = pb;
 		this.sync = new StaleSync(pb, 'cashflow', 'refresh', (token) => this.recomputeAll(token));
-		this._pb.registerRealtimeSync(this.sync);
+		// Gaining or losing access to an account changes which rows are readable without changing them.
+		this._pb.registerRealtimeSync(this.sync, ['transactions', 'accountShares']);
 		this._fx = getExchangeRatesContext();
 		this._accountsContext = getAccountsContext();
 		this.init();
 	}
 
 	private init() {
-		this.realtimeSubscribe();
-
 		// Perf-critical: `accounts` is a $derived that gets a new identity on every
 		// balance tick, so this effect re-runs constantly. It must NOT refetch all
 		// transactions each time. We gate on `watchedAccountsKey` (account ids +
@@ -114,28 +111,6 @@ class CashflowContext {
 			.join('|');
 	}
 
-	private realtimeSubscribe() {
-		this._pb.authedClient
-			.collection('transactions')
-			.subscribe('*', () => this.sync.invalidate())
-			.then((unsubscribe) => {
-				if (this._disposed) {
-					unsubscribe();
-					return;
-				}
-
-				this._unsubscribe = unsubscribe;
-			})
-			.catch((error) => {
-				if (!this._disposed) this._pb.handleSubscriptionError(error, 'cashflow', 'subscribe');
-			});
-	}
-
-	private unsubscribeRealtime() {
-		this._unsubscribe?.();
-		this._unsubscribe = null;
-	}
-
 	// A transaction event (or a reconnect) is a pure invalidation signal: instead of patching the
 	// in-memory transaction map from the event payload, it marks the store stale and schedules a full
 	// refetch of the windowed transactions. Projection (recomputeFromTransactionMap driven by the
@@ -165,7 +140,7 @@ class CashflowContext {
 			this.recomputeFromTransactionMap(accounts, cashflowWindow);
 		} finally {
 			this._recomputeAllInFlight--;
-			if (!this._disposed && this.sync.isCurrent(token)) this.isLoading = false;
+			if (this.sync.isCurrent(token)) this.isLoading = false;
 		}
 	}
 
@@ -203,10 +178,7 @@ class CashflowContext {
 	}
 
 	dispose() {
-		this._disposed = true;
-		this.sync.cancel();
 		this._pb.unregisterRealtimeSync(this.sync);
-		this.unsubscribeRealtime();
 	}
 }
 

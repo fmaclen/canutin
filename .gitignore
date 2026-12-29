@@ -10,6 +10,7 @@ node_modules
 /build
 /canutin
 /canutin.exe
+/pb_data
 pocketbase/frontend
 pocketbase/pb_data
 pocketbase/CHANGELOG.md

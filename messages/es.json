@@ -434,6 +434,7 @@
 	"error_connection_failed": "No se pudo conectar al servidor de datos",
 	"error_subscription_failed": "Se perdió la conexión a las actualizaciones en vivo",
 	"error_auth_failed": "Tu sesión ha expirado",
+	"error_forbidden": "No tienes acceso a estos datos",
 	"transactions_add_page_title": "Agregar transacción",
 	"transactions_edit_page_title": "Editar transacción",
 	"transactions_label_description": "Descripción",

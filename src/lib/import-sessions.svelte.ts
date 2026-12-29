@@ -14,8 +14,7 @@ class ImportSessionsContext {
 	constructor(pb: PocketBaseContext) {
 		this._pb = pb;
 		this.sync = new StaleSync(pb, 'importSessions', 'refresh', (token) => this.refreshAll(token));
-		this._pb.registerRealtimeSync(this.sync);
-		this.realtimeSubscribe();
+		this._pb.registerRealtimeSync(this.sync, ['importSessions']);
 		void this.sync.refreshNow();
 	}
 
@@ -34,21 +33,8 @@ class ImportSessionsContext {
 		}
 	}
 
-	private realtimeSubscribe() {
-		this._pb.authedClient
-			.collection('importSessions')
-			.subscribe('*', () => this.sync.invalidate())
-			.catch((error) => this._pb.handleSubscriptionError(error, 'importSessions', 'subscribe'));
-	}
-
-	private unsubscribeRealtime() {
-		this._pb.authedClient.collection('importSessions').unsubscribe('*');
-	}
-
 	dispose() {
-		this.sync.cancel();
 		this._pb.unregisterRealtimeSync(this.sync);
-		this.unsubscribeRealtime();
 	}
 }
 

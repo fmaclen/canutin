@@ -1,4 +1,3 @@
-import { type RecordSubscription } from 'pocketbase';
 import { getContext, setContext } from 'svelte';
 
 import { computeAveragesFromTransactions, computeCashflowWindow } from './cashflow-utils';
@@ -39,8 +38,6 @@ class AccountCashflowContext {
 	private _fx: ReturnType<typeof getExchangeRatesContext>;
 	private _transactions: TransactionsResponse[] = $state([]);
 	private sync: StaleSync;
-	private _unsubscribe: (() => void) | null = null;
-	private _disposed = false;
 	private _accountId = '';
 	private _currency = $state('USD');
 	private _perspective = $state<AccountSharesPerspectiveOptions>(
@@ -52,9 +49,8 @@ class AccountCashflowContext {
 		this.sync = new StaleSync(pb, 'accountCashflow', 'refresh', (token) =>
 			this.recomputeAll(token)
 		);
-		this._pb.registerRealtimeSync(this.sync);
+		this._pb.registerRealtimeSync(this.sync, ['transactions']);
 		this._fx = getExchangeRatesContext();
-		this.realtimeSubscribe();
 	}
 
 	setAccount(accountId: string, perspective: AccountSharesPerspectiveOptions, currency: string) {
@@ -74,38 +70,6 @@ class AccountCashflowContext {
 		}
 		this.isLoading = true;
 		void this.sync.refreshNow();
-	}
-
-	private realtimeSubscribe() {
-		this._pb.authedClient
-			.collection('transactions')
-			.subscribe('*', this.onTransactionEvent.bind(this))
-			.then((unsubscribe) => {
-				if (this._disposed) {
-					unsubscribe();
-					return;
-				}
-
-				this._unsubscribe = unsubscribe;
-			})
-			.catch((error) => {
-				if (!this._disposed)
-					this._pb.handleSubscriptionError(error, 'accountCashflow', 'subscribe');
-			});
-	}
-
-	private unsubscribeRealtime() {
-		this._unsubscribe?.();
-		this._unsubscribe = null;
-	}
-
-	// A transaction event is a pure invalidation signal: it marks the store stale and schedules the
-	// windowed refetch rather than patching the event payload. Events for other accounts are filtered
-	// out here because this store caches exactly one account's transactions.
-	private onTransactionEvent(e: RecordSubscription<TransactionsResponse>) {
-		if (!e.action) return;
-		if (e.record.account !== this._accountId) return;
-		this.sync.invalidate();
 	}
 
 	private async recomputeAll(token: number) {
@@ -128,7 +92,7 @@ class AccountCashflowContext {
 
 			this._transactions = transactions;
 		} finally {
-			if (!this._disposed && this.sync.isCurrent(token)) this.isLoading = false;
+			if (this.sync.isCurrent(token)) this.isLoading = false;
 		}
 	}
 
@@ -138,10 +102,7 @@ class AccountCashflowContext {
 	}
 
 	dispose() {
-		this._disposed = true;
-		this.sync.cancel();
 		this._pb.unregisterRealtimeSync(this.sync);
-		this.unsubscribeRealtime();
 	}
 }
 

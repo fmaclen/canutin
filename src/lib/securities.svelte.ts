@@ -137,10 +137,11 @@ class SecuritiesContext {
 	constructor(pb: PocketBaseContext) {
 		this._pb = pb;
 		this.sync = new StaleSync(pb, 'securities', 'refresh', (token) => this.refreshAll(token));
-		this._pb.registerRealtimeSync(this.sync);
+		// Views emit no realtime events, so latestSecurityBalances is refreshed off its base collection.
+		// Gaining or losing access to an account changes which holdings are readable without changing them.
+		this._pb.registerRealtimeSync(this.sync, ['securities', 'securityBalances', 'accountShares']);
 		this._accounts = getAccountsContext();
 		this._fx = getExchangeRatesContext();
-		this.realtimeSubscribe();
 		void this.sync.refreshNow();
 	}
 
@@ -204,25 +205,6 @@ class SecuritiesContext {
 				this.isLoading = false;
 			}
 		}
-	}
-
-	private realtimeSubscribe() {
-		this._pb.authedClient
-			.collection('securities')
-			.subscribe('*', () => this.sync.invalidate())
-			.catch((error) => this._pb.handleSubscriptionError(error, 'securities', 'subscribe'));
-		// Views emit no realtime events, so latestSecurityBalances is refreshed off its base collection.
-		this._pb.authedClient
-			.collection('securityBalances')
-			.subscribe('*', () => this.sync.invalidate())
-			.catch((error) =>
-				this._pb.handleSubscriptionError(error, 'securities', 'subscribe_balances')
-			);
-	}
-
-	private unsubscribeRealtime() {
-		this._pb.authedClient.collection('securities').unsubscribe('*');
-		this._pb.authedClient.collection('securityBalances').unsubscribe('*');
 	}
 
 	private getLatestAccountBalanceRows() {
@@ -336,9 +318,7 @@ class SecuritiesContext {
 	}
 
 	dispose() {
-		this.sync.cancel();
 		this._pb.unregisterRealtimeSync(this.sync);
-		this.unsubscribeRealtime();
 	}
 }
 

@@ -4,7 +4,13 @@ import {
 	AccountsBalanceGroupOptions,
 	AssetsBalanceGroupOptions
 } from '../src/lib/pocketbase.schema';
-import { captureRenewalTimer, logOut, renewSession, signIn } from './playwright.helpers';
+import {
+	captureRenewalTimer,
+	goToPageViaSidebar,
+	logOut,
+	renewSession,
+	signIn
+} from './playwright.helpers';
 import {
 	getAdminPB,
 	getUserPB,
@@ -326,4 +332,82 @@ test('a session revoked elsewhere returns to login once live updates drop', asyn
 	});
 	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
 	await expect(page.getByText('Your session has expired')).toBeVisible();
+});
+
+test('changes made while live updates are still connecting are not missed', async ({ page }) => {
+	const honorine = await seedUser('honorine');
+	const account = await seedAccount({
+		name: 'Travel savings',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Savings',
+		owner: honorine.id
+	});
+	const balance = await seedAccountBalance({
+		account: account.id,
+		owner: honorine.id,
+		asOf: new Date().toISOString(),
+		value: 800
+	});
+	const honorinePB = await getUserPB(honorine.email);
+
+	// The connection opens, but the server only starts sending events once it gets this request
+	let release = () => {};
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route('**/api/realtime', async (route) => {
+		if (route.request().method() === 'POST') await gate;
+		await route.continue();
+	});
+	await page.goto('/');
+	await signIn(page, honorine.email);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$800');
+
+	await honorinePB.collection('accountBalances').update(balance.id, { value: 950 });
+	await expect(netWorth).toContainText('$800');
+
+	release();
+	await expect(netWorth).toContainText('$950');
+});
+
+test('live updates keep working after changing language', async ({ page }) => {
+	const solange = await seedUser('solange');
+	const account = await seedAccount({
+		name: 'Household',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Checking',
+		owner: solange.id
+	});
+	const balance = await seedAccountBalance({
+		account: account.id,
+		owner: solange.id,
+		asOf: new Date().toISOString(),
+		value: 120
+	});
+	const solangePB = await getUserPB(solange.email);
+
+	await page.goto('/');
+	await signIn(page, solange.email);
+	await goToPageViaSidebar(page, 'Settings');
+	await page.getByLabel('Language').click();
+	await page.getByRole('option', { name: 'Español', exact: true }).click();
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByText('Configuración actualizada')).toBeVisible();
+	await page.getByLabel('Idioma').click();
+	await page.getByRole('option', { name: 'English', exact: true }).click();
+	await page.getByRole('button', { name: 'Guardar' }).click();
+	await expect(page.getByText('Interface', { exact: true })).toBeVisible();
+
+	// Follow the link itself: loading the page afresh would hide a broken connection
+	const bigPicture = page.getByRole('link', { name: 'The big picture' });
+	if (!(await bigPicture.isVisible())) {
+		await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
+		await expect(bigPicture).toBeVisible();
+	}
+	await bigPicture.click();
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$120');
+	await solangePB.collection('accountBalances').update(balance.id, { value: 175 });
+	await expect(netWorth).toContainText('$175');
 });
