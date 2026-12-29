@@ -1,5 +1,4 @@
 import { UTCDate } from '@date-fns/utc';
-import { type RecordSubscription } from 'pocketbase';
 import { getContext, setContext } from 'svelte';
 import { SvelteURLSearchParams } from 'svelte/reactivity';
 
@@ -8,8 +7,6 @@ import { replaceState } from '$app/navigation';
 import { page } from '$app/state';
 
 import { getAccountsContext } from './accounts.svelte';
-import { getAuthContext } from './auth.svelte';
-import { logError } from './logger';
 import {
 	SecurityTransactionsTypeOptions,
 	type AccountsResponse,
@@ -47,7 +44,6 @@ class TradesContext {
 	totalItems: number = $state(0);
 
 	private _pb: PocketBaseContext;
-	private _auth: ReturnType<typeof getAuthContext>;
 	private _accountsContext: ReturnType<typeof getAccountsContext>;
 	private _securitiesContext: ReturnType<typeof getSecuritiesContext>;
 	private _customFromDate: Date | null = $state(null);
@@ -56,9 +52,6 @@ class TradesContext {
 	private _searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 	private _loadingDelayTimer: ReturnType<typeof setTimeout> | null = null;
 	private sync: StaleSync;
-	private _activeUserId = '';
-	private _isSubscribed = false;
-	private _teardownCallback = () => this.unsubscribeRealtime();
 	// Latest-wins guards for the two result slots a refresh commits into. They are separate because a
 	// page-only refetch must not discard an in-flight full refresh's summary commit.
 	private _pageRefreshSequence = 0;
@@ -82,8 +75,6 @@ class TradesContext {
 
 	constructor(pb: PocketBaseContext) {
 		this._pb = pb;
-		this._auth = getAuthContext();
-		this._auth.registerRealtimeTeardown(this._teardownCallback);
 		this.sync = new StaleSync(pb, 'securityTransactions', 'refresh', (token) =>
 			this.refreshTransactions(token)
 		);
@@ -91,7 +82,8 @@ class TradesContext {
 		this._accountsContext = getAccountsContext();
 		this._securitiesContext = getSecuritiesContext();
 		this.syncFromUrl(false);
-		this.init();
+		this.realtimeSubscribe();
+		void this.sync.refreshNow();
 	}
 
 	syncFromUrl(shouldRefresh = true) {
@@ -274,15 +266,10 @@ class TradesContext {
 
 	// The spinner only appears if a refresh is still running after a beat, so a fast refetch doesn't
 	// flash it. The delayed flip is dropped once a newer refresh has taken over.
-	private startLoadingDelay(userId: string, token: number, pageRefreshId: number) {
+	private startLoadingDelay(token: number, pageRefreshId: number) {
 		this.clearLoadingDelay();
 		this._loadingDelayTimer = setTimeout(() => {
-			if (
-				userId !== this._activeUserId ||
-				!this.sync.isCurrent(token) ||
-				pageRefreshId !== this._pageRefreshSequence
-			)
-				return;
+			if (!this.sync.isCurrent(token) || pageRefreshId !== this._pageRefreshSequence) return;
 			this.isLoading = true;
 		}, TradesContext.LOADING_DELAY_MS);
 	}
@@ -295,17 +282,9 @@ class TradesContext {
 	// A full refresh fills both result slots from one full-list query - the page is a slice of it.
 	// Errors propagate to the sync, which keeps the store marked stale and retries until one commits.
 	private async refreshTransactions(token: number) {
-		const userId = this._activeUserId;
-		if (!userId) {
-			this.rawTransactions = [];
-			this.summaryTransactions = [];
-			this.totalItems = 0;
-			this.isLoading = false;
-			return;
-		}
 		const pageRefreshId = ++this._pageRefreshSequence;
 		const summaryRefreshId = ++this._summaryRefreshSequence;
-		this.startLoadingDelay(userId, token, pageRefreshId);
+		this.startLoadingDelay(token, pageRefreshId);
 
 		try {
 			const requestedPage = this.page;
@@ -319,12 +298,7 @@ class TradesContext {
 					batch: 200,
 					requestKey: null
 				});
-			if (
-				userId !== this._activeUserId ||
-				!this.sync.isCurrent(token) ||
-				summaryRefreshId !== this._summaryRefreshSequence
-			)
-				return;
+			if (!this.sync.isCurrent(token) || summaryRefreshId !== this._summaryRefreshSequence) return;
 			if (pageRefreshId === this._pageRefreshSequence) {
 				const start = (requestedPage - 1) * this.pageSize;
 				this.rawTransactions = summaryList.slice(start, start + this.pageSize);
@@ -333,11 +307,7 @@ class TradesContext {
 			this.summaryTransactions = summaryList;
 		} finally {
 			this.clearLoadingDelay();
-			if (
-				userId === this._activeUserId &&
-				this.sync.isCurrent(token) &&
-				pageRefreshId === this._pageRefreshSequence
-			)
+			if (this.sync.isCurrent(token) && pageRefreshId === this._pageRefreshSequence)
 				this.isLoading = false;
 		}
 	}
@@ -346,10 +316,9 @@ class TradesContext {
 	// so re-running its full-list query on every page click would be pure waste. Paging is a user
 	// action rather than a sync signal, so it stays outside the staleness ladder.
 	private async refreshPage() {
-		const userId = this._activeUserId;
 		const token = this.sync.current;
 		const pageRefreshId = ++this._pageRefreshSequence;
-		this.startLoadingDelay(userId, token, pageRefreshId);
+		this.startLoadingDelay(token, pageRefreshId);
 
 		try {
 			const pageList = await this._pb.authedClient
@@ -361,88 +330,32 @@ class TradesContext {
 					filter: this.activeFilter,
 					requestKey: null
 				});
-			if (
-				userId !== this._activeUserId ||
-				!this.sync.isCurrent(token) ||
-				pageRefreshId !== this._pageRefreshSequence
-			)
-				return;
+			if (!this.sync.isCurrent(token) || pageRefreshId !== this._pageRefreshSequence) return;
 			this.rawTransactions = pageList.items;
 			this.totalItems = pageList.totalItems;
 		} catch (error) {
-			if (
-				userId !== this._activeUserId ||
-				!this.sync.isCurrent(token) ||
-				pageRefreshId !== this._pageRefreshSequence
-			)
-				return;
+			if (!this.sync.isCurrent(token) || pageRefreshId !== this._pageRefreshSequence) return;
 			this._pb.handleConnectionError(error, 'securityTransactions', 'page');
 		} finally {
 			this.clearLoadingDelay();
-			if (
-				userId === this._activeUserId &&
-				this.sync.isCurrent(token) &&
-				pageRefreshId === this._pageRefreshSequence
-			)
+			if (this.sync.isCurrent(token) && pageRefreshId === this._pageRefreshSequence)
 				this.isLoading = false;
 		}
 	}
 
-	private init() {
-		$effect(() => {
-			const userId = this._auth.currentUserId;
-			if (userId === this._activeUserId) return;
-			this.unsubscribeRealtime();
-			this.sync.cancel();
-			this.clearLoadingDelay();
-			this._activeUserId = userId;
-
-			if (!userId) {
-				this.rawTransactions = [];
-				this.summaryTransactions = [];
-				this.totalItems = 0;
-				this.isLoading = false;
-				return;
-			}
-
-			this.isLoading = true;
-			queueMicrotask(() => {
-				if (userId !== this._activeUserId) return;
-				this.realtimeSubscribe(userId);
-				this.syncFromUrl(false);
-				void this.sync.refreshNow();
-			});
-		});
-	}
-
-	private realtimeSubscribe(userId = this._activeUserId) {
-		if (this._isSubscribed || !userId || userId !== this._activeUserId) return;
-
+	// A trade event or a realtime reconnect is a pure invalidation signal: it marks the store stale
+	// and schedules the page/summary refetch rather than patching the payload into the cached rows.
+	private realtimeSubscribe() {
 		this._pb.authedClient
 			.collection('securityTransactions')
-			.subscribe<Trade>('*', (event) => this.onTradeEvent(event, userId))
-			.catch((error) => {
-				if (userId === this._activeUserId) {
-					this._pb.handleSubscriptionError(error, 'securityTransactions', 'subscribe_transactions');
-				} else {
-					logError('tradesStore', 'stale_subscription', error);
-				}
-			});
-		this._isSubscribed = true;
+			.subscribe('*', () => this.sync.invalidate())
+			.catch((error) =>
+				this._pb.handleSubscriptionError(error, 'securityTransactions', 'subscribe_transactions')
+			);
 	}
 
 	private unsubscribeRealtime() {
-		if (!this._isSubscribed) return;
-		this._isSubscribed = false;
 		this._pb.authedClient.collection('securityTransactions').unsubscribe('*');
-	}
-
-	// A trade event or a realtime reconnect is a pure invalidation signal: it marks the store stale
-	// and schedules the page/summary refetch rather than patching the payload into the cached rows.
-	private onTradeEvent(event: RecordSubscription<Trade>, userId: string) {
-		if (!userId || userId !== this._activeUserId) return;
-		if (!event.action) return;
-		this.sync.invalidate();
 	}
 
 	private get currentUrl() {
@@ -638,7 +551,6 @@ class TradesContext {
 	}
 
 	dispose() {
-		this._auth.unregisterRealtimeTeardown(this._teardownCallback);
 		this._pb.unregisterRealtimeSync(this.sync);
 		if (this._searchDebounceTimer) clearTimeout(this._searchDebounceTimer);
 		this.clearLoadingDelay();

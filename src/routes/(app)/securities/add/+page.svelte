@@ -24,7 +24,7 @@
 	const auth = getAuthContext();
 	const currenciesContext = getCurrenciesContext();
 
-	const ownerId = $derived(auth.currentUser?.record?.id);
+	const ownerId = $derived(auth.currentUserId);
 	const currencyOptions = $derived(currenciesContext.currencyOptions);
 
 	let name = $state('');

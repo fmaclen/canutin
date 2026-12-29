@@ -26,7 +26,7 @@
 	const pb = getPocketBaseContext();
 	const auth = getAuthContext();
 
-	const ownerId = $derived(auth.currentUser?.record?.id);
+	const ownerId = $derived(auth.currentUserId);
 	const codePattern = /^[A-Z0-9]{2,10}$/;
 	const codePatternAttribute = '[A-Z0-9]{2,10}';
 	const previewAmount = '12345.67';

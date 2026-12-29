@@ -1,5 +1,4 @@
 import { UTCDate } from '@date-fns/utc';
-import type { RecordSubscription } from 'pocketbase';
 import { getContext, setContext } from 'svelte';
 import { SvelteMap, SvelteSet, SvelteURLSearchParams } from 'svelte/reactivity';
 
@@ -8,9 +7,7 @@ import { replaceState } from '$app/navigation';
 import { page } from '$app/state';
 
 import { getAccountsContext } from './accounts.svelte';
-import { getAuthContext } from './auth.svelte';
 import { getExchangeRatesContext } from './exchange-rates.svelte';
-import { logError } from './logger';
 import type {
 	AccountsResponse,
 	TransactionLabelsResponse,
@@ -104,9 +101,7 @@ class TransactionsContext {
 	// Both are registered with the realtime registry, so a reconnect marks each of them stale.
 	private sync: StaleSync;
 	private labelsSync: StaleSync;
-	private _activeUserId = '';
-	private _isSubscribed = false;
-	private _teardownCallback = () => this.unsubscribeRealtime();
+	private _disposed = false;
 	private _unsubscribe: (() => void) | null = null;
 	private _unsubscribeLabels: (() => void) | null = null;
 	// Latest-wins guards for the two result slots a refresh commits into. They are separate because a
@@ -131,13 +126,10 @@ class TransactionsContext {
 	readonly pageSize = 50;
 
 	private _pb: PocketBaseContext;
-	private _auth: ReturnType<typeof getAuthContext>;
 	private _accountsContext: ReturnType<typeof getAccountsContext>;
 	private _fx: ReturnType<typeof getExchangeRatesContext>;
 	constructor(pb: PocketBaseContext) {
 		this._pb = pb;
-		this._auth = getAuthContext();
-		this._auth.registerRealtimeTeardown(this._teardownCallback);
 		this.sync = new StaleSync(pb, 'transactions', 'refresh', (token) =>
 			this.refreshTransactions(token)
 		);
@@ -149,7 +141,8 @@ class TransactionsContext {
 		this._accountsContext = getAccountsContext();
 		this._fx = getExchangeRatesContext();
 		this.syncFromUrl(false);
-		this.init();
+		this.realtimeSubscribe();
+		void this.loadInitial();
 	}
 
 	syncFromUrl(shouldRefresh = true) {
@@ -278,52 +271,19 @@ class TransactionsContext {
 		}
 	}
 
-	private init() {
-		$effect(() => {
-			const userId = this._auth.currentUserId;
-			if (userId === this._activeUserId) return;
-			this.unsubscribeRealtime();
-			this.sync.cancel();
-			this.labelsSync.cancel();
-			this.clearLoadingDelay();
-			this._activeUserId = userId;
-
-			if (!userId) {
-				this.rawTransactions = [];
-				this.summaryTransactions = [];
-				this.serverTotalItems = 0;
-				this.transactionLabels = [];
-				this.isLoading = false;
-				return;
-			}
-
-			this.isLoading = true;
-			queueMicrotask(() => {
-				void this.refreshForCurrentUser(userId);
-			});
-		});
-	}
-
-	private async refreshForCurrentUser(userId: string) {
-		this.realtimeSubscribe(userId);
-		this.realtimeSubscribeLabels(userId);
-		this.syncFromUrl(false);
+	private async loadInitial() {
 		await this.labelsSync.refreshNow();
-		if (userId !== this._activeUserId) return;
-		await this.sync.refreshNow();
+		if (!this._disposed) await this.sync.refreshNow();
 	}
 
 	private async refreshLabels(token: number) {
-		const userId = this._activeUserId;
-		if (!userId) return;
-
 		const labels = await this._pb.authedClient
 			.collection('transactionLabels')
 			.getFullList<TransactionLabelsResponse>({
 				sort: 'name',
 				requestKey: null
 			});
-		if (userId !== this._activeUserId || !this.labelsSync.isCurrent(token)) return;
+		if (!this.labelsSync.isCurrent(token)) return;
 		this.transactionLabels = labels;
 	}
 
@@ -429,15 +389,10 @@ class TransactionsContext {
 
 	// The spinner only appears if a refresh is still running after a beat, so a fast refetch doesn't
 	// flash it. The delayed flip is dropped once a newer refresh has taken over.
-	private startLoadingDelay(userId: string, token: number, pageRefreshId: number) {
+	private startLoadingDelay(token: number, pageRefreshId: number) {
 		this.clearLoadingDelay();
 		this._loadingDelayTimer = setTimeout(() => {
-			if (
-				userId !== this._activeUserId ||
-				!this.sync.isCurrent(token) ||
-				pageRefreshId !== this._pageRefreshSequence
-			)
-				return;
+			if (!this.sync.isCurrent(token) || pageRefreshId !== this._pageRefreshSequence) return;
 			this.isLoading = true;
 		}, TransactionsContext.LOADING_DELAY_MS);
 	}
@@ -462,17 +417,9 @@ class TransactionsContext {
 	// A full refresh fills both result slots from one round of requests. Errors propagate to the sync,
 	// which keeps the store marked stale and retries until a refresh actually commits.
 	private async refreshTransactions(token: number) {
-		const userId = this._activeUserId;
-		if (!userId) {
-			this.rawTransactions = [];
-			this.summaryTransactions = [];
-			this.serverTotalItems = 0;
-			this.isLoading = false;
-			return;
-		}
 		const pageRefreshId = ++this._pageRefreshSequence;
 		const summaryRefreshId = ++this._summaryRefreshSequence;
-		this.startLoadingDelay(userId, token, pageRefreshId);
+		this.startLoadingDelay(token, pageRefreshId);
 
 		try {
 			const summaryRequest = this._pb.authedClient
@@ -488,12 +435,7 @@ class TransactionsContext {
 			// Client-paginated views slice the summary in memory, so there is no page request to make.
 			const pageRequest = this.usesClientPagination ? null : this.fetchPage();
 			const [pageList, summaryList] = await Promise.all([pageRequest, summaryRequest]);
-			if (
-				userId !== this._activeUserId ||
-				!this.sync.isCurrent(token) ||
-				summaryRefreshId !== this._summaryRefreshSequence
-			)
-				return;
+			if (!this.sync.isCurrent(token) || summaryRefreshId !== this._summaryRefreshSequence) return;
 			if (pageList && pageRefreshId === this._pageRefreshSequence) {
 				this.rawTransactions = pageList.items;
 				this.serverTotalItems = pageList.totalItems;
@@ -501,11 +443,7 @@ class TransactionsContext {
 			this.summaryTransactions = summaryList;
 		} finally {
 			this.clearLoadingDelay();
-			if (
-				userId === this._activeUserId &&
-				this.sync.isCurrent(token) &&
-				pageRefreshId === this._pageRefreshSequence
-			)
+			if (this.sync.isCurrent(token) && pageRefreshId === this._pageRefreshSequence)
 				this.isLoading = false;
 		}
 	}
@@ -514,106 +452,56 @@ class TransactionsContext {
 	// filtered range, so re-running its full-list query on every page click would be pure waste. Paging
 	// is a user action rather than a sync signal, so it stays outside the staleness ladder.
 	private async refreshPage() {
-		const userId = this._activeUserId;
 		const token = this.sync.current;
 		const pageRefreshId = ++this._pageRefreshSequence;
-		this.startLoadingDelay(userId, token, pageRefreshId);
+		this.startLoadingDelay(token, pageRefreshId);
 
 		try {
 			const pageList = await this.fetchPage();
-			if (
-				userId !== this._activeUserId ||
-				!this.sync.isCurrent(token) ||
-				pageRefreshId !== this._pageRefreshSequence
-			)
-				return;
+			if (!this.sync.isCurrent(token) || pageRefreshId !== this._pageRefreshSequence) return;
 			this.rawTransactions = pageList.items;
 			this.serverTotalItems = pageList.totalItems;
 		} catch (error) {
-			if (
-				userId !== this._activeUserId ||
-				!this.sync.isCurrent(token) ||
-				pageRefreshId !== this._pageRefreshSequence
-			)
-				return;
+			if (!this.sync.isCurrent(token) || pageRefreshId !== this._pageRefreshSequence) return;
 			this._pb.handleConnectionError(error, 'transactions', 'page');
 		} finally {
 			this.clearLoadingDelay();
-			if (
-				userId === this._activeUserId &&
-				this.sync.isCurrent(token) &&
-				pageRefreshId === this._pageRefreshSequence
-			)
+			if (this.sync.isCurrent(token) && pageRefreshId === this._pageRefreshSequence)
 				this.isLoading = false;
 		}
-	}
-
-	private realtimeSubscribe(userId = this._activeUserId) {
-		if (this._isSubscribed || !userId || userId !== this._activeUserId) return;
-
-		this._pb.authedClient
-			.collection('transactions')
-			.subscribe<TransactionsResponse<TransactionExpand>>('*', (event) =>
-				this.onTransactionEvent(event, userId)
-			)
-			.then((unsubscribe) => {
-				if (userId !== this._activeUserId) {
-					unsubscribe();
-					return;
-				}
-				this._unsubscribe = unsubscribe;
-			})
-			.catch((error) => {
-				if (userId === this._activeUserId) {
-					this._pb.handleSubscriptionError(error, 'transactions', 'subscribe_transactions');
-				} else {
-					logError('transactionsStore', 'stale_transaction_subscription', error);
-				}
-			});
-		this._isSubscribed = true;
-	}
-
-	private realtimeSubscribeLabels(userId = this._activeUserId) {
-		if (!userId || userId !== this._activeUserId) return;
-
-		this._pb.authedClient
-			.collection('transactionLabels')
-			.subscribe('*', () => this.labelsSync.invalidate())
-			.then((unsubscribe) => {
-				if (userId !== this._activeUserId) {
-					unsubscribe();
-					return;
-				}
-				this._unsubscribeLabels = unsubscribe;
-			})
-			.catch((error) => {
-				if (userId === this._activeUserId) {
-					this._pb.handleSubscriptionError(error, 'transactionLabels', 'subscribe_labels');
-				} else {
-					logError('transactionsStore', 'stale_label_subscription', error);
-				}
-			});
-	}
-
-	private unsubscribeRealtime() {
-		if (!this._isSubscribed) return;
-		this._isSubscribed = false;
-		this._unsubscribe?.();
-		this._unsubscribe = null;
-		this._unsubscribeLabels?.();
-		this._unsubscribeLabels = null;
 	}
 
 	// A transaction event is a pure invalidation signal: it marks the store stale and schedules the
 	// page/summary refetch rather than patching the event payload. It never touches the label
 	// dictionary, which no transaction mutation can change - a reconnect covers that separately.
-	private onTransactionEvent(
-		e: RecordSubscription<TransactionsResponse<TransactionExpand>>,
-		userId: string
-	) {
-		if (!userId || userId !== this._activeUserId) return;
-		if (!e.action) return;
-		this.sync.invalidate();
+	private realtimeSubscribe() {
+		this._pb.authedClient
+			.collection('transactions')
+			.subscribe('*', () => this.sync.invalidate())
+			.then((unsubscribe) => {
+				if (this._disposed) unsubscribe();
+				else this._unsubscribe = unsubscribe;
+			})
+			.catch((error) =>
+				this._pb.handleSubscriptionError(error, 'transactions', 'subscribe_transactions')
+			);
+		this._pb.authedClient
+			.collection('transactionLabels')
+			.subscribe('*', () => this.labelsSync.invalidate())
+			.then((unsubscribe) => {
+				if (this._disposed) unsubscribe();
+				else this._unsubscribeLabels = unsubscribe;
+			})
+			.catch((error) =>
+				this._pb.handleSubscriptionError(error, 'transactionLabels', 'subscribe_labels')
+			);
+	}
+
+	private unsubscribeRealtime() {
+		this._unsubscribe?.();
+		this._unsubscribe = null;
+		this._unsubscribeLabels?.();
+		this._unsubscribeLabels = null;
 	}
 
 	private getPeriodRange(option: PeriodOption) {
@@ -1017,7 +905,7 @@ class TransactionsContext {
 	}
 
 	dispose() {
-		this._auth.unregisterRealtimeTeardown(this._teardownCallback);
+		this._disposed = true;
 		this._pb.unregisterRealtimeSync(this.sync);
 		this._pb.unregisterRealtimeSync(this.labelsSync);
 		if (this._searchDebounceTimer) clearTimeout(this._searchDebounceTimer);

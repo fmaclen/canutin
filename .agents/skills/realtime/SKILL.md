@@ -40,11 +40,12 @@ sync, and only it invalidates.
 
 ### The seven obligations
 
-Every realtime store must satisfy all seven. `src/lib/securities.svelte.ts` is the reference shape;
+Every realtime store must satisfy all seven. A store lives for one user: the auth guard rebuilds the app
+when the user changes, so a store never handles a user change itself. `src/lib/securities.svelte.ts` is the reference shape;
 `src/lib/realtime-sync.ts` holds the one canonical helper, `StaleSync`.
 
-1. **Subscribe before the initial fetch.** Subscribe in the `init()` effect _before_ issuing the first
-   refresh, so no event is missed during the fetch window. The initial fetch is guarded by `userId`.
+1. **Subscribe before the initial fetch.** Subscribe in the constructor _before_ issuing the first
+   refresh, so no event is missed during the fetch window.
 2. **Event → `sync.invalidate()`.** A realtime event marks the store stale and schedules the refetch
    on the shared 200ms trailing debounce. Bursts coalesce to one refetch.
 3. **One `StaleSync` per independently-stale collection, registered with the registry.** Construct it
@@ -54,9 +55,9 @@ Every realtime store must satisfy all seven. `src/lib/securities.svelte.ts` is t
    (`transactions.svelte.ts` keeps its label dictionary separate, because a transaction mutation can
    never change labels).
 4. **Latest-request-wins commit.** The refresh function receives the run's token; on _every_ path that
-   touches state — the success commit and any `finally` — re-check both `sync.isCurrent(token)` and
-   `userId === auth.currentUserId` and bail if either fails. This is what makes an event arriving
-   mid-fetch safe: the stale in-flight fetch is discarded and the follow-up refetch wins.
+   touches state — the success commit and any `finally` — re-check `sync.isCurrent(token)` and bail if it
+   fails. This is what makes an event arriving mid-fetch safe: the stale in-flight fetch is discarded
+   and the follow-up refetch wins.
    **The refresh must throw on failure** — never swallow the error. `StaleSync` catches it, routes it
    through `pb.handleConnectionError`, keeps the store stale and retries. A superseded run is dropped
    without re-marking, because the newer run owns the outcome.
@@ -64,20 +65,12 @@ Every realtime store must satisfy all seven. `src/lib/securities.svelte.ts` is t
    fresh snapshot. Never upsert, merge, or read `e.record` into state. Deletes and cascades are handled
    for free — the removed rows are simply absent from the next snapshot.
 6. **Complete dispose.** `dispose()` must: call `sync.cancel()` (cancels the pending run, supersedes
-   any in-flight refresh, clears the flag), unregister _both_ the teardown callback and the sync, and
-   unsubscribe the specific collection topics (never `realtime.unsubscribe()`).
-7. **`isLoading` lives only in `init()`.** Set it `true` when the effect starts loading for a user and
-   `false` on the guarded commit; invalidations refetch silently.
+   any in-flight refresh, clears the flag), unregister the sync, and unsubscribe the specific collection topics (never `realtime.unsubscribe()`).
+7. **`isLoading` covers only the first load.** It starts `true` and turns `false` on the guarded commit;
+   invalidations refetch silently.
 
 A user's own write, or an initial load, calls `sync.refreshNow()`: it skips the debounce, and a
 successful run clears the stale flag just like a scheduled one.
-
-### Auth is the sole exemption
-
-`auth.svelte.ts` subscribes to a **single own-user record** and reacts only to `delete`
-(→ session teardown). It holds no list, is self-correcting, and is the **teardown coordinator** every
-other store registers into via `registerRealtimeTeardown`. It is not a data-sync store — do not force
-it into the contract.
 
 ## Connection recovery
 
@@ -94,32 +87,29 @@ stale and retries on its own backoff (first at ~1s, doubling, capped at 30s, pau
 hidden). The registry's triggers only make convergence _faster_; none of them is load-bearing for
 correctness.
 
-- **`onDisconnect` with active subscriptions → mark every registered store stale and retry.** The
-  moment the socket drops, everything is possibly stale, and the flag survives until a refetch
-  commits. The server refuses to reconnect a session revoked elsewhere, so `PB_CONNECT` never fires
-  for it; the refetch is what gets the 401 that returns the user to login.
+- **`onDisconnect` with active subscriptions → mark every registered store stale.** The moment the
+  socket drops, everything is possibly stale, and the flag survives until a refetch commits.
 - **`PB_CONNECT` → retry the stale stores.** The most precise "backend is reachable again" signal
   there is. After a drop or a failed attempt it first marks every store stale again, because a refetch that committed
   while the socket was down missed whatever changed before the reconnect. An initial connect
   that succeeds follows neither, so it costs nothing.
 - **Saved session changes → the SDK replaces the connection.** Every renewal, login and logout does
-  this, and the SDK gives up if that one attempt fails. `connectRealtime` joins the attempt and
-  retries until it connects, for as long as the session is valid.
+  this, and the SDK gives up if that one attempt fails. `connectRealtime` joins the attempt and retries
+  every 2 seconds while anyone is signed in.
+- **`PB_CONNECT` stays subscribed for the life of the page**, signed out included. In SDK 0.30.0, a
+  reconnect that finds no subscriptions never settles and blocks every later connection.
 - **`window` `online` while visible → mark every registered store stale and retry**, resetting
   backoff. A silent socket can miss events without marking any store stale.
 - **`document` `visibilitychange` → visible → same.** Returning to the app always fetches a fresh
   snapshot, even if the last fetch succeeded and the socket never reported a disconnect. Retries
   pause while hidden and resume here.
 
-The `online` and `visibilitychange` triggers are browser-only, so they are registered behind
-`browser` from `$app/environment`. They first await the auth context's session renewal, coalescing overlapping requests. An expired or
-rejected session returns to login instead of refetching financial records. See
-[saved sessions](../auth-system/SKILL.md#saved-sessions) for renewal and logout guarantees.
+A session that ended meanwhile answers that first request with a 401, which returns the user to login. See
+[saved sessions](../auth-system/SKILL.md#saved-sessions).
 
 An `online` event precedes real connectivity, so a retry round asks `pb.probeBackend()` first: one
 small `health.check` answers for every store, so a tick while the backend is down costs one request
-instead of a doomed refetch per store. A 401 counts as reachable, since the server checks the token on
-every route. It is a **gate the retry awaits, not a latch** — marking a
+instead of a doomed refetch per store. It is a **gate the retry awaits, not a latch** — marking a
 store stale is idempotent, so triggers arriving mid-round coalesce for free and none can be dropped.
 
 Testing this: dispatching an `error` event on the EventSource only exercises the SDK's own path — it

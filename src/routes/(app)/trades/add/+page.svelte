@@ -36,7 +36,7 @@
 	const currenciesContext = getCurrenciesContext();
 	const newSecurityValue = '__new_security__';
 
-	const ownerId = $derived(auth.currentUser?.record?.id);
+	const ownerId = $derived(auth.currentUserId);
 	const openAccounts = $derived(accountsContext.accounts.filter((a) => !a.closed && a.canWrite));
 	const typeOptions = Object.values(SecurityTransactionsTypeOptions);
 

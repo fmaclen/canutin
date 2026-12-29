@@ -48,7 +48,7 @@
 	const securitiesContext = getSecuritiesContext();
 
 	const tradeId = $derived(page.params.id);
-	const ownerId = $derived(auth.currentUser?.record?.id);
+	const ownerId = $derived(auth.currentUserId);
 	const openAccounts = $derived(accountsContext.accounts.filter((a) => !a.closed));
 	const editableAccounts = $derived(openAccounts.filter((a) => a.canWrite));
 	const typeOptions = Object.values(SecurityTransactionsTypeOptions);

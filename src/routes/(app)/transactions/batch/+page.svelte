@@ -27,7 +27,7 @@
 	const accountsContext = getAccountsContext();
 	const txContext = getTransactionsContext();
 
-	const ownerId = $derived(auth.currentUser?.record?.id);
+	const ownerId = $derived(auth.currentUserId);
 	const openAccounts = $derived(accountsContext.accounts.filter((a) => !a.closed));
 	const selectedTransactions = $derived(txContext.selectedTransactions);
 	const selectedCount = $derived(txContext.selectedCount);

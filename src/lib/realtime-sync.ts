@@ -31,10 +31,9 @@ const DEBOUNCE_MS = 200;
 const FIRST_RETRY_MS = 1000;
 const MAX_RETRY_MS = 30000;
 
-// The slice of PocketBaseContext a sync needs: session validation, a shared reachability probe,
-// and the deduped connection-error toast. Structural so this module stays free of context imports.
+// The slice of PocketBaseContext a sync needs: a shared reachability probe and the deduped
+// connection-error toast. Structural so this module stays free of context imports.
 type SyncClient = {
-	isSessionValid: () => boolean;
 	probeBackend: () => Promise<boolean>;
 	handleConnectionError: (error: unknown, context: string, operation: string) => void;
 };
@@ -102,7 +101,7 @@ export class StaleSync {
 	}
 
 	// Drop everything in flight and forget the staleness: the store is about to reload from scratch
-	// for a different user, or is going away.
+	// or is going away.
 	cancel() {
 		this.clearTimer();
 		this.sequence.bump();
@@ -131,14 +130,16 @@ export class StaleSync {
 			if (browser && document.hidden) return;
 			// One shared health probe gates the whole retry round, so a tick while the backend is
 			// unreachable costs a single small request instead of a doomed refetch per store.
-			if (!(await this.client.probeBackend())) {
+			const token = this.sequence.current;
+			const isReachable = await this.client.probeBackend();
+			// The store went away, or a newer refresh took over, while the probe was out
+			if (!this.sequence.isCurrent(token)) return;
+			if (!isReachable) {
 				this.scheduleRetry();
 				return;
 			}
 		}
 
-		// Expired tokens can produce successful empty lists, which must never replace financial data.
-		if (!this.client.isSessionValid()) return;
 		const marksAtStart = this.markCount;
 		const token = this.sequence.next();
 		try {

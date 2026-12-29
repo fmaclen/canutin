@@ -50,7 +50,7 @@ export function getAdminPB() {
 }
 
 export async function getUserPB(email: string) {
-	const pb = new PocketBase(PB_URL).autoAuthRefresh(false) as TypedPocketBase;
+	const pb = new PocketBase(PB_URL) as TypedPocketBase;
 	await pb.collection('users').authWithPassword(email, DEFAULT_PASSWORD);
 	return pb;
 }

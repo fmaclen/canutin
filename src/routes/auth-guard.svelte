@@ -10,15 +10,13 @@
 	const auth = getAuthContext();
 	const demo = getDemoContext();
 
-	$effect(() => {
-		if (auth.isLoading) return;
+	const pathname = $derived(page.url.pathname);
+	const isAuthenticated = $derived(Boolean(auth.currentUserId));
+	const isDemo = $derived(pathname === '/demo');
+	const isGuestRoute = $derived(isDemo || pathname === '/auth' || pathname.startsWith('/auth/'));
 
-		const pathname = page.url.pathname;
-		const isAuth = pathname === '/auth' || pathname.startsWith('/auth/');
-		const isDemo = pathname === '/demo';
-		const isGuestRoute = isAuth || isDemo;
+	$effect(() => {
 		const isRoot = pathname === '/';
-		const isAuthenticated = Boolean(auth.currentUserId);
 
 		// Don't redirect away from /demo while demo is starting
 		if (isDemo && demo.isStarting) {
@@ -42,6 +40,9 @@
 	});
 </script>
 
-{#if !auth.isLoading}
-	{@render children?.()}
-{/if}
+<!-- Rebuilt for every user, so nothing one user loaded can still be on screen for the next -->
+{#key auth.currentUserId}
+	{#if isAuthenticated !== isGuestRoute}
+		{@render children?.()}
+	{/if}
+{/key}

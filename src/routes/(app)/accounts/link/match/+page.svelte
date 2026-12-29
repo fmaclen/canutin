@@ -62,7 +62,7 @@
 	const institutionName = linkSession.institutionName;
 	const plaidAccounts = linkSession.accounts;
 
-	const ownerId = $derived(auth.currentUser?.record?.id);
+	const ownerId = $derived(auth.currentUserId);
 	let matches: Record<string, string> = $state(
 		Object.fromEntries(plaidAccounts.map((account) => [account.plaidAccountId, CREATE_NEW]))
 	);

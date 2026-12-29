@@ -122,6 +122,29 @@ test('forces logout without reload when a request returns 401 mid-session', asyn
 	).toBeVisible();
 });
 
+test('stays signed in when a request is refused with a 403', async ({ page }) => {
+	const user = await seedUser('ingrid');
+
+	await page.goto('/');
+	await signIn(page, user.email);
+	await expect(page.getByRole('region', { name: 'Net worth' })).toBeVisible();
+
+	await page.route('**/api/collections/transactions/**', (route) =>
+		route.fulfill({
+			status: 403,
+			contentType: 'application/json',
+			body: JSON.stringify({ code: 403, message: 'Not allowed.', data: {} })
+		})
+	);
+
+	await goToPageViaSidebar(page, 'Transactions');
+	await expect(
+		page.locator('[data-sonner-toast]', { hasText: "Can't connect to the database server" })
+	).toBeVisible();
+	await expect(page).toHaveURL('/transactions');
+	await expect(page.getByText('Your session has expired')).not.toBeVisible();
+});
+
 test('logs out user automatically when their account is deleted', async ({ page }) => {
 	const user = await seedUser('george');
 

@@ -28,7 +28,7 @@
 	const balanceTypesContext = getBalanceTypesContext();
 
 	const assetId = $derived(page.params.id);
-	const ownerId = $derived(auth.currentUser?.record?.id);
+	const ownerId = $derived(auth.currentUserId);
 
 	const asset = $derived(assetId ? assetsContext.getAsset(assetId) : null);
 	const isLoading = $derived(assetsContext.isLoading);

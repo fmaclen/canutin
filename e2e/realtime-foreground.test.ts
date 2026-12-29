@@ -4,7 +4,7 @@ import {
 	AccountsBalanceGroupOptions,
 	AssetsBalanceGroupOptions
 } from '../src/lib/pocketbase.schema';
-import { signIn } from './playwright.helpers';
+import { captureRenewalTimer, logOut, renewSession, signIn } from './playwright.helpers';
 import {
 	getAdminPB,
 	getUserPB,
@@ -180,6 +180,7 @@ test('live updates recover when reconnecting after a session renewal fails', asy
 	});
 	const maribelPB = await getUserPB(maribel.email);
 
+	await captureRenewalTimer(page);
 	await page.goto('/');
 	await Promise.all([
 		page.waitForResponse(
@@ -192,19 +193,17 @@ test('live updates recover when reconnecting after a session renewal fails', asy
 	const netWorth = page.getByRole('region', { name: 'Net worth' });
 	await expect(netWorth).toContainText('$1,500');
 
-	// Renewing the session replaces the live connection. Refuse the replacement while the refetch
-	// that comes with returning to the app still succeeds.
+	// Renewing the session replaces the live connection. Refuse the replacement.
 	let isRealtimeDown = true;
 	await page.route('**/api/realtime', (route) =>
 		isRealtimeDown ? route.abort('failed') : route.continue()
 	);
 	await Promise.all([
 		page.waitForEvent('requestfailed', (request) => request.url().endsWith('/api/realtime')),
-		page.waitForResponse('**/api/collections/latestAccountBalances/records**'),
-		page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+		renewSession(page)
 	]);
 
-	// This change lands after the refetch and before live updates are back.
+	// This change lands before live updates are back
 	await maribelPB.collection('accountBalances').update(balance.id, { value: 2750 });
 	await expect(netWorth).toContainText('$1,500');
 
@@ -246,6 +245,46 @@ test('changes made before live updates first connect are not missed', async ({ p
 
 	isRealtimeDown = false;
 	await expect(netWorth).toContainText('$950');
+});
+
+test('live updates work for the next login after logging out while they were down', async ({
+	page
+}) => {
+	const philippa = await seedUser('philippa');
+	const account = await seedAccount({
+		name: 'Emergency fund',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Savings',
+		owner: philippa.id
+	});
+	const balance = await seedAccountBalance({
+		account: account.id,
+		owner: philippa.id,
+		asOf: new Date().toISOString(),
+		value: 600
+	});
+	const philippaPB = await getUserPB(philippa.email);
+
+	await page.route('**/api/realtime', (route) => route.abort('failed'));
+	await page.goto('/');
+	await signIn(page, philippa.email);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$600');
+	await logOut(page);
+	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
+
+	await page.unroute('**/api/realtime');
+	await Promise.all([
+		page.waitForResponse(
+			(response) =>
+				new URL(response.url()).pathname === '/api/realtime' &&
+				(response.request().postData() ?? '').includes('accountBalances/*')
+		),
+		signIn(page, philippa.email)
+	]);
+	await expect(netWorth).toContainText('$600');
+	await philippaPB.collection('accountBalances').update(balance.id, { value: 725 });
+	await expect(netWorth).toContainText('$725');
 });
 
 test('a session revoked elsewhere returns to login once live updates drop', async ({ page }) => {
