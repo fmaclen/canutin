@@ -482,7 +482,6 @@ class TransactionsContext {
 					expand: 'account,labels',
 					fields: TRANSACTION_FIELDS,
 					filter: this.activeFilter,
-					batch: 200,
 					requestKey: null
 				});
 			// Client-paginated views slice the summary in memory, so there is no page request to make.
