@@ -989,8 +989,9 @@ func handleImport(app core.App, re *core.RequestEvent) error {
 
 		isDuplicate := false
 		if tx.ExternalID != "" {
+			// SQLite uses the partial external ID index only when the filter also states `externalId != ''`.
 			_, err := app.FindFirstRecordByFilter("transactions",
-				"account = {:account} && externalId = {:eid} && owner = {:owner}",
+				"account = {:account} && externalId = {:eid} && externalId != '' && owner = {:owner}",
 				map[string]any{"account": accountID, "eid": tx.ExternalID, "owner": ownerID},
 			)
 			if err == nil {

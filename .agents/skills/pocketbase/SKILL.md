@@ -60,6 +60,15 @@ All PocketBase APIs are available to authenticated clients with the appropriate 
 | Backups     | https://pocketbase.io/docs/api-backups/     |
 | Health      | https://pocketbase.io/docs/api-health/      |
 
+## Looking Up Rows by External ID
+
+The `externalId` indexes on `transactions` and `securityTransactions` are partial
+(`WHERE externalId IS NOT ''`), so rows without an ID cost nothing. SQLite uses a partial
+index only when the query states the same condition: add `externalId != ''` to every
+filter that matches on `externalId`, or the lookup scans the account or the whole table.
+Keep the index condition spelled `IS NOT ''`. PocketBase compiles the filter's `!=` to
+`IS NOT`, which SQLite does not match to an index declared with `!= ''`.
+
 ## Custom Go Hooks
 
 Location: `pocketbase/main.go` (split into `balance.go`, `shares.go`, `import.go`).
