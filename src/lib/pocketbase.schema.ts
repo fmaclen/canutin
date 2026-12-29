@@ -28,6 +28,7 @@ export enum Collections {
 	Securities = "securities",
 	SecurityBalances = "securityBalances",
 	SecurityTransactions = "securityTransactions",
+	SharedSecurities = "sharedSecurities",
 	TransactionLabels = "transactionLabels",
 	Transactions = "transactions",
 	Users = "users",
@@ -380,6 +381,12 @@ export type SecurityTransactionsRecord<Tamount = unknown, Tfees = unknown, Tpric
 	updated: IsoAutoDateString
 }
 
+export type SharedSecuritiesRecord = {
+	id: string
+	recipient: RecordIdString
+	security?: RecordIdString
+}
+
 export type TransactionLabelsRecord = {
 	created: IsoAutoDateString
 	id: string
@@ -440,6 +447,7 @@ export type PlaidConnectionsResponse<Texpand = unknown> = Required<PlaidConnecti
 export type SecuritiesResponse<Texpand = unknown> = Required<SecuritiesRecord> & BaseSystemFields<Texpand>
 export type SecurityBalancesResponse<TcostBasis = unknown, Tprice = unknown, Tquantity = unknown, Tvalue = unknown, Texpand = unknown> = Required<SecurityBalancesRecord<TcostBasis, Tprice, Tquantity, Tvalue>> & BaseSystemFields<Texpand>
 export type SecurityTransactionsResponse<Tamount = unknown, Tfees = unknown, Tprice = unknown, Tquantity = unknown, Texpand = unknown> = Required<SecurityTransactionsRecord<Tamount, Tfees, Tprice, Tquantity>> & BaseSystemFields<Texpand>
+export type SharedSecuritiesResponse<Texpand = unknown> = Required<SharedSecuritiesRecord> & BaseSystemFields<Texpand>
 export type TransactionLabelsResponse<Texpand = unknown> = Required<TransactionLabelsRecord> & BaseSystemFields<Texpand>
 export type TransactionsResponse<Texpand = unknown> = Required<TransactionsRecord> & BaseSystemFields<Texpand>
 export type UsersResponse<Texpand = unknown> = Required<UsersRecord> & AuthSystemFields<Texpand>
@@ -469,6 +477,7 @@ export type CollectionRecords = {
 	securities: SecuritiesRecord
 	securityBalances: SecurityBalancesRecord
 	securityTransactions: SecurityTransactionsRecord
+	sharedSecurities: SharedSecuritiesRecord
 	transactionLabels: TransactionLabelsRecord
 	transactions: TransactionsRecord
 	users: UsersRecord
@@ -497,6 +506,7 @@ export type CollectionResponses = {
 	securities: SecuritiesResponse
 	securityBalances: SecurityBalancesResponse
 	securityTransactions: SecurityTransactionsResponse
+	sharedSecurities: SharedSecuritiesResponse
 	transactionLabels: TransactionLabelsResponse
 	transactions: TransactionsResponse
 	users: UsersResponse

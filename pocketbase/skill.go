@@ -86,6 +86,10 @@ newest balance by ` + "`asOf`" + `, then ` + "`created`" + `, then ` + "`id`" + 
 ` + "`value`" + ` and ` + "`costBasis`" + ` already carried forward as described under behavioral constraints.
 Views support list and view requests only and emit no realtime events; subscribe to the base
 balance collection instead.
+
+` + "`sharedSecurities`" + ` is a locked view that backs the ` + "`securities`" + ` rules: a share recipient sees
+the securities held in the accounts shared with them, through balances or trades. List ` + "`securities`" + `
+instead of reading it.
 `
 
 const skillSafetySection = `## Safe reads vs. writes that need approval

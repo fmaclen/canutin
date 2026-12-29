@@ -274,3 +274,85 @@ test('latest balance views show share recipients only the shared records and str
 		expect(await stranger.collection(collection).getFullList(), collection).toEqual([]);
 	}
 });
+
+test('share recipients see exactly the securities held in accounts shared with them', async () => {
+	const ottilie = await seedUser('ottilie');
+	const percival = await seedUser('percival');
+	const ulric = await seedUser('ulric');
+	const date = '2026-01-01 00:00:00.000Z';
+	const accountInput = {
+		owner: ottilie.id,
+		balanceGroup: AccountsBalanceGroupOptions.INVESTMENT,
+		balanceType: 'Brokerage'
+	};
+	const sharedAccount = await seedAccount({ ...accountInput, name: 'Shared brokerage' });
+	const privateAccount = await seedAccount({ ...accountInput, name: 'Private brokerage' });
+	const share = await seedAccountShare({
+		account: sharedAccount.id,
+		recipient: percival.id,
+		recipientEmail: percival.email,
+		grantedBy: ottilie.id,
+		accessRole: 'VIEWER',
+		perspective: 'NORMAL',
+		includeInNetWorth: true
+	});
+
+	// Balances and trades each grant access on their own, and only through the shared account.
+	async function seedHolding(name: string, balanceAccount?: string, tradeAccount?: string) {
+		const security = await seedSecurity({ name, owner: ottilie.id });
+		const holding = { security: security.id, owner: ottilie.id, quantity: 1, price: 1 };
+		if (balanceAccount) {
+			await seedSecurityBalance({ ...holding, account: balanceAccount, asOf: date, value: 1 });
+		}
+		if (tradeAccount) {
+			await seedTrade({
+				...holding,
+				account: tradeAccount,
+				date,
+				type: SecurityTransactionsTypeOptions.buy,
+				description: 'Purchase'
+			});
+		}
+		return security.id;
+	}
+	const visible = [
+		await seedHolding('Shared balance', sharedAccount.id),
+		await seedHolding('Shared trade', undefined, sharedAccount.id),
+		await seedHolding('Private balance and shared trade', privateAccount.id, sharedAccount.id)
+	];
+	const hidden = [
+		await seedHolding('Private balance', privateAccount.id),
+		await seedHolding('Private trade', undefined, privateAccount.id),
+		await seedHolding('Never held')
+	];
+
+	const owner = await getUserPB(ottilie.email);
+	const recipient = await getUserPB(percival.email);
+	const stranger = await getUserPB(ulric.email);
+	const anonymous = new PocketBase(PB_URL);
+	async function expectSecurities(client: PocketBase, expected: string[]) {
+		const securities = await client.collection('securities').getFullList();
+		expect(securities.map((security) => security.id).sort()).toEqual([...expected].sort());
+		for (const id of [...visible, ...hidden]) {
+			const view = client.collection('securities').getOne(id);
+			if (expected.includes(id)) await expect(view).resolves.toMatchObject({ id });
+			else await expect(view).rejects.toMatchObject({ status: 404 });
+		}
+	}
+	await expectSecurities(owner, [...visible, ...hidden]);
+	await expectSecurities(recipient, visible);
+	await expectSecurities(stranger, []);
+	await expectSecurities(anonymous, []);
+
+	// Seeing a shared security never allows changing it.
+	await expect(
+		recipient.collection('securities').update(visible[0], { name: 'Renamed' })
+	).rejects.toMatchObject({ status: 404 });
+	await expect(recipient.collection('securities').delete(visible[0])).rejects.toMatchObject({
+		status: 404
+	});
+
+	await owner.collection('accountShares').delete(share.id);
+	await expectSecurities(recipient, []);
+	await expectSecurities(owner, [...visible, ...hidden]);
+});
