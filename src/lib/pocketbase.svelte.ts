@@ -97,9 +97,8 @@ export class PocketBaseContext {
 
 	unregisterRealtimeSync(sync: StaleSync) {
 		sync.cancel();
-		const unsubscribes = this._syncs.get(sync)?.unsubscribe ?? [];
+		for (const unsubscribe of this._syncs.get(sync)?.unsubscribe ?? []) unsubscribe();
 		this._syncs.delete(sync);
-		for (const unsubscribe of unsubscribes) unsubscribe();
 	}
 
 	// Leaves the listeners of other stores alone: when the app is rebuilt for the next user, their
@@ -116,15 +115,17 @@ export class PocketBaseContext {
 		});
 		return () => {
 			isActive = false;
-			// The SDK keeps the listener of a failed subscription, and only removes it with the whole topic
-			for (const { collections } of this._syncs.values()) {
-				if (!collections.includes(collection)) continue;
-				subscription.then((unsubscribe) => unsubscribe()).catch(() => {});
-				return;
-			}
-			this.authedClient
-				.collection(collection)
-				.unsubscribe('*')
+			// Waits for the subscription to settle: the SDK does not attach a listener added to a topic that
+			// was dropped while the request for it was still out (pocketbase 0.30.0)
+			subscription
+				.then((unsubscribe) => unsubscribe())
+				.catch(() => {})
+				.then(() => {
+					// The SDK keeps the listener of a failed subscription, and only removes it with the topic
+					for (const { collections } of this._syncs.values())
+						if (collections.includes(collection)) return;
+					return this.authedClient.collection(collection).unsubscribe('*');
+				})
 				.catch(() => {});
 		};
 	}

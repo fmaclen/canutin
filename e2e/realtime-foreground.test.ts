@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Request } from '@playwright/test';
 import { getTokenPayload } from 'pocketbase';
 
 import {
@@ -9,6 +9,7 @@ import {
 import {
 	captureRenewalTimer,
 	goToPageViaSidebar,
+	isoMidOfMonthMonthsAgo,
 	logOut,
 	renewSession,
 	signIn
@@ -580,6 +581,10 @@ for (const status of [404, 503]) {
 		await expect
 			.poll(() => realtimeRecords(page))
 			.toContainEqual(expect.objectContaining({ description: 'Final purchase' }));
+		const connections = await page.evaluate(
+			() => (window as unknown as RealtimeWindow).__realtime.sources.length
+		);
+		expect(connections > 1).toBe(status === 404);
 		expect(pageErrors).toEqual([]);
 	});
 }
@@ -697,6 +702,73 @@ test('a refused subscription is dropped once the last page using it is left', as
 		.toContainEqual(expect.objectContaining({ description: 'Apple crates' }));
 
 	await Promise.all([waitForDroppedTopic(), followSidebarLink(page, 'Balance sheet')]);
+});
+
+test('live updates reach a page left and reopened before its subscription is answered', async ({
+	page
+}) => {
+	const odalys = await seedUser('odalys');
+	const account = await seedAccount({
+		name: 'Bakery checking',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Checking',
+		owner: odalys.id
+	});
+
+	await trackRealtime(page, 'transactions/*');
+	let isHolding = false;
+	let release = () => {};
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route('**/api/realtime', async (route) => {
+		if (isHolding && route.request().method() === 'POST') await gate;
+		await route.continue();
+	});
+	const isSubscription = (request: Request, hasTransactions: boolean) =>
+		request.url().endsWith('/api/realtime') &&
+		request.method() === 'POST' &&
+		(request.postData() ?? '').includes('"transactions/*"') === hasTransactions;
+	await page.goto('/');
+	await Promise.all([
+		waitForCatchUp(page, odalys.id, '"transactions/*"', 'latestAccountBalances'),
+		signIn(page, odalys.email)
+	]);
+	await Promise.all([
+		page.waitForResponse((response) => isSubscription(response.request(), false)),
+		followSidebarLink(page, 'Balance sheet')
+	]);
+	const accountLink = page.getByRole('link', { name: account.name, exact: true });
+	await expect(accountLink).toBeVisible();
+
+	isHolding = true;
+	await Promise.all([
+		page.waitForRequest((request) => isSubscription(request, true)),
+		followSidebarLink(page, 'The big picture')
+	]);
+	const income = page.getByRole('region', { name: 'Income per month' });
+	await expect(income).toContainText('$0');
+	await followSidebarLink(page, 'Balance sheet');
+	await expect(accountLink).toBeVisible();
+	await followSidebarLink(page, 'The big picture');
+	await expect(income).toContainText('$0');
+	await Promise.all([
+		page.waitForResponse((response) => isSubscription(response.request(), true)),
+		release()
+	]);
+
+	// Everything has loaded by now, so only the event can bring this in
+	await seedTransaction({
+		account: account.id,
+		owner: odalys.id,
+		date: isoMidOfMonthMonthsAgo(1),
+		description: 'Wedding cake',
+		value: 600
+	});
+	await expect
+		.poll(() => realtimeRecords(page))
+		.toContainEqual(expect.objectContaining({ description: 'Wedding cake' }));
+	await expect(income).not.toContainText('$0');
 });
 
 test('live updates stop at logout and start for the next login while still connecting', async ({
