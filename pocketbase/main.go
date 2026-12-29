@@ -110,9 +110,17 @@ func main() {
 			return re.JSON(200, map[string]bool{"ready": ready})
 		})
 
-		// Go does not know this type on its own, and the host may have no system MIME table.
-		if err := mime.AddExtensionType(".webmanifest", "application/manifest+json"); err != nil {
-			return fmt.Errorf("register web manifest type: %w", err)
+		// Go lets the host's MIME table override its own, and on Windows any program can change that
+		// table in the registry. Browsers refuse scripts and styles sent with the wrong type, so the
+		// types the app depends on are set here. Go does not know .webmanifest at all.
+		for extension, contentType := range map[string]string{
+			".css":         "text/css; charset=utf-8",
+			".js":          "text/javascript; charset=utf-8",
+			".webmanifest": "application/manifest+json",
+		} {
+			if err := mime.AddExtensionType(extension, contentType); err != nil {
+				return fmt.Errorf("register %s type: %w", extension, err)
+			}
 		}
 
 		// Only app routes fall back to index.html. Missing API endpoints and assets

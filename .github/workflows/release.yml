@@ -169,6 +169,9 @@ jobs:
 
           # With a superuser in place, the server never prints its setup link, which holds a token.
           ./canutin superuser create smoke@example.com smoke-test-password
+          # Most checks below fail without a word, so name the one that did. Set after the line
+          # above to keep its password out of the log.
+          trap 'echo "::error::Smoke test failed at: $BASH_COMMAND"' ERR
           ./canutin serve > server.log 2>&1 &
           trap 'kill $! || true; grep -v pbinstal server.log || true' EXIT
           url=http://127.0.0.1:8090
@@ -182,6 +185,7 @@ jobs:
           grep -o '_app/immutable/entry/start[^"]*\.js' index.html > script.txt
           read -r script < script.txt
           curl -fsS -D headers.txt -o start.js "$url/$script"
+          cat headers.txt
           grep -i '^content-type: *text/javascript' headers.txt
           test -s start.js
           if grep -qi '<html' start.js; then echo "$script is a page, not a script"; exit 1; fi
