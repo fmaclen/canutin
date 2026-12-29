@@ -28,21 +28,27 @@ const everyone = ""
 // PocketBase never replays them. Every API response carries the server's clock, and a connection that
 // also subscribes to subscribedTopic is told when something its user can read last changed.
 //
-// Both live in memory. A restart changes the run id, and times from different runs never compare.
+// Both live in memory. A restart changes the run id, and times from different runs never compare, so
+// everything loaded before it loads again on the next connection.
 func registerChanges(e *core.ServeEvent) {
 	run, start := rand.Text(), time.Now()
 	// Only moves forward, even when the system clock is set back
 	now := func() int64 { return start.UnixMicro() + time.Since(start).Microseconds() }
 	format := func(moment int64) string { return fmt.Sprintf("%s.%d", run, moment) }
 
-	var mu sync.Mutex
+	var mu sync.Mutex // guards run and lastChange
 	lastChange := map[string]int64{everyone: now()}
 
 	changed := &hook.Handler[*core.ModelEvent]{
 		Func: func(e *core.ModelEvent) error {
 			if record, ok := e.Model.(*core.Record); ok && !record.Collection().System {
-				readers := readersOf(e.App, record)
+				readers, err := readersOf(e.App, record)
 				mu.Lock()
+				if err != nil {
+					// Anyone may have missed this, so forget like a restart does, without saying who wrote
+					logEvent("changes", "failed to find who can read a changed record", err)
+					run = rand.Text()
+				}
 				moment := now()
 				for _, reader := range readers {
 					lastChange[reader] = moment
@@ -62,7 +68,10 @@ func registerChanges(e *core.ServeEvent) {
 	e.Router.BindFunc(func(re *core.RequestEvent) error {
 		// Read before the request runs, so whatever it returns is at least this recent
 		if strings.HasPrefix(re.Request.URL.Path, "/api/") {
-			re.Response.Header().Set(serverTimeHeader, format(now()))
+			mu.Lock()
+			serverTime := format(now())
+			mu.Unlock()
+			re.Response.Header().Set(serverTimeHeader, serverTime)
 		}
 		return re.Next()
 	})
@@ -77,15 +86,18 @@ func registerChanges(e *core.ServeEvent) {
 			userID = e.Auth.Id
 		}
 		mu.Lock()
-		moment := max(lastChange[everyone], lastChange[userID])
+		moment := format(max(lastChange[everyone], lastChange[userID]))
 		mu.Unlock()
 		data, err := json.Marshal(map[string]any{
+			"user":       userID,
 			"topics":     e.Subscriptions,
-			"lastChange": format(moment),
+			"lastChange": moment,
 		})
 		if err != nil {
 			return fmt.Errorf("encode the last change: %w", err)
 		}
+		// Waits its turn behind earlier ones without holding up the request, as a page that stopped
+		// reading its events would do for as long as it stays connected
 		routine.FireAndForget(func() {
 			e.Client.Send(subscriptions.Message{Name: subscribedTopic, Data: data})
 		})
@@ -93,19 +105,20 @@ func registerChanges(e *core.ServeEvent) {
 	})
 }
 
-// readersOf lists who can read a record, before or after the write that just happened. It follows the
-// list rules of the collections: an owner, and the people an account or asset is shared with.
-func readersOf(app core.App, record *core.Record) []string {
+// readersOf lists who can read a record, before or after the write that just happened: its owner, and
+// the people its account or asset is shared with.
+func readersOf(app core.App, record *core.Record) ([]string, error) {
 	readers := []string{record.GetString("owner")}
 	if previous := record.Original().GetString("owner"); previous != "" {
 		readers = append(readers, previous)
 	}
 	var shared dbx.Expression
+	isIndirect := false
 	switch record.Collection().Name {
 	case "users":
-		return []string{record.Id}
+		return []string{record.Id}, nil
 	case "accountShares", "assetShares":
-		return []string{record.GetString("grantedBy"), record.GetString("recipient")}
+		return []string{record.GetString("grantedBy"), record.GetString("recipient")}, nil
 	case "accounts", "assets":
 		shared = dbx.HashExp{"parent": record.Id}
 	case "transactions", "accountBalances", "securityBalances", "securityTransactions":
@@ -113,20 +126,35 @@ func readersOf(app core.App, record *core.Record) []string {
 	case "assetBalances":
 		shared = dbx.In("parent", record.GetString("asset"), record.Original().GetString("asset"))
 	case "balanceTypes", "securities", "transactionLabels":
-		// Read through any shared record that uses them, so count everyone the owner shares with
 		shared = dbx.HashExp{"grantedBy": record.GetString("owner")}
+		isIndirect = true
 	default:
-		return readers
+		return readers, nil
 	}
 
 	var recipients []string
-	err := app.DB().Select("recipient").
+	err := app.DB().Select("recipient").Distinct(true).
 		From("(SELECT recipient, grantedBy, account AS parent FROM accountShares UNION ALL SELECT recipient, grantedBy, asset FROM assetShares) shares").
 		Where(shared).
 		Column(&recipients)
-	if err != nil {
-		logEvent("changes", "failed to list who a changed record is shared with", err)
-		return []string{everyone}
+	if err != nil || !isIndirect {
+		return append(readers, recipients...), err
 	}
-	return append(readers, recipients...)
+
+	// These are only shared through the records that use them, so ask their list rule. Whoever loses one
+	// is told about the change to the record that used it.
+	for _, id := range recipients {
+		recipient, err := app.FindRecordById("users", id)
+		if err != nil {
+			return nil, err
+		}
+		canRead, err := app.CanAccessRecord(record, &core.RequestInfo{Auth: recipient}, record.Collection().ListRule)
+		if err != nil {
+			return nil, err
+		}
+		if canRead {
+			readers = append(readers, id)
+		}
+	}
+	return readers, nil
 }

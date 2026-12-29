@@ -35,6 +35,35 @@ async function followSidebarLink(page: Page, name: string) {
 	await sidebar.getByRole('link', { name, exact: true }).click();
 }
 
+// Lets a test hold back what the server says about subscriptions, and deliver it later in order
+async function allowHoldingConfirmations(page: Page) {
+	await page.addInitScript(() => {
+		const NativeEventSource = window.EventSource;
+		const held: Array<() => void> = [];
+		const wrappers = new WeakMap<EventListener, EventListener>();
+		let isHolding = false;
+		window.addEventListener('hold-confirmations-for-test', () => (isHolding = true));
+		window.addEventListener('release-confirmations-for-test', () => {
+			isHolding = false;
+			for (const deliver of held.splice(0)) deliver();
+		});
+		window.EventSource = class extends NativeEventSource {
+			addEventListener(type: string, listener: EventListener) {
+				if (type !== 'canutin/subscribed') return super.addEventListener(type, listener);
+				const wrapper: EventListener = (event) => {
+					if (isHolding) held.push(() => listener(event));
+					else listener(event);
+				};
+				wrappers.set(listener, wrapper);
+				super.addEventListener(type, wrapper);
+			}
+			removeEventListener(type: string, listener: EventListener) {
+				super.removeEventListener(type, wrappers.get(listener) ?? listener);
+			}
+		} as typeof EventSource;
+	});
+}
+
 for (const signal of ['visibilitychange', 'online', 'reload']) {
 	test(`net worth recovers silently missed shares on ${signal}`, async ({ page }) => {
 		const leonie = await seedUser('leonie');
@@ -436,6 +465,107 @@ test('a load that hangs when the connection drops is started over', async ({ pag
 	await expect(netWorth).toContainText('$640');
 });
 
+test('live updates start even when the connection drops while it is being set up', async ({
+	page
+}) => {
+	const perpetua = await seedUser('perpetua');
+	const account = await seedAccount({
+		name: 'Bicycle fund',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Savings',
+		owner: perpetua.id
+	});
+	const balance = await seedAccountBalance({
+		account: account.id,
+		owner: perpetua.id,
+		asOf: new Date().toISOString(),
+		value: 410
+	});
+	const perpetuaPB = await getUserPB(perpetua.email);
+
+	// The connection is open, but its first subscription is never answered
+	await trackRealtimeSources(page);
+	let isFirstSubscription = true;
+	await page.route('**/api/realtime', async (route) => {
+		if (route.request().method() !== 'POST' || !isFirstSubscription) return route.continue();
+		isFirstSubscription = false;
+	});
+	await page.goto('/');
+	await Promise.all([
+		page.waitForRequest(
+			(request) => request.url().endsWith('/api/realtime') && request.method() === 'POST'
+		),
+		signIn(page, perpetua.email)
+	]);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$410');
+
+	await Promise.all([waitForSubscription(page, 'accountBalances/*'), dropRealtime(page)]);
+	await perpetuaPB.collection('accountBalances').update(balance.id, { value: 520 });
+	await expect(netWorth).toContainText('$520');
+});
+
+for (const slowPart of ['subscription', 'confirmation']) {
+	test(`a connection whose ${slowPart} is slow is given time to finish`, async ({ page }) => {
+		const theodora = await seedUser('theodora');
+		const account = await seedAccount({
+			name: 'Piano lessons',
+			balanceGroup: AccountsBalanceGroupOptions.CASH,
+			balanceType: 'Savings',
+			owner: theodora.id
+		});
+		const balance = await seedAccountBalance({
+			account: account.id,
+			owner: theodora.id,
+			asOf: new Date().toISOString(),
+			value: 130
+		});
+		const theodoraPB = await getUserPB(theodora.email);
+		let connections = 0;
+		page.on('request', (request) => {
+			if (request.url().endsWith('/api/realtime') && request.method() === 'GET') connections++;
+		});
+
+		await allowHoldingConfirmations(page);
+		await trackRealtimeSources(page);
+		await page.goto('/');
+		await Promise.all([
+			waitForSubscription(page, 'accountBalances/*'),
+			signIn(page, theodora.email)
+		]);
+		const netWorth = page.getByRole('region', { name: 'Net worth' });
+		await expect(netWorth).toContainText('$130');
+		expect(connections).toBe(1);
+
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		if (slowPart === 'subscription') {
+			await page.route('**/api/realtime', async (route) => {
+				if (route.request().method() === 'POST') await gate;
+				await route.continue();
+			});
+		} else {
+			await page.evaluate(() => window.dispatchEvent(new Event('hold-confirmations-for-test')));
+		}
+		await Promise.all([
+			page.waitForRequest(
+				(request) => request.url().endsWith('/api/realtime') && request.method() === 'POST'
+			),
+			dropRealtime(page)
+		]);
+		await theodoraPB.collection('accountBalances').update(balance.id, { value: 260 });
+		// HACK: replacing a connection that is only slow is the bug. The page waits two seconds before it
+		// decides to, twice over here so that a repeated replacement shows as well.
+		await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 4500)));
+		expect(connections).toBe(2);
+
+		release();
+		await page.evaluate(() => window.dispatchEvent(new Event('release-confirmations-for-test')));
+		await expect(netWorth).toContainText('$260');
+		expect(connections).toBe(2);
+	});
+}
+
 test('clearing site data returns to login when only the connection is renewed', async ({
 	page
 }) => {
@@ -501,8 +631,9 @@ test('live updates belong to the next login even while the previous one was stil
 	const netWorth = page.getByRole('region', { name: 'Net worth' });
 	await expect(netWorth).toContainText('$220');
 
-	// The server now finishes setting up the connection for the user who left. Whatever the page loads in
-	// response is done before the change, so only live updates can show it.
+	// The server now finishes setting up the connection for the user who left.
+	// HACK: a load started by that would also show the change, and nothing on the page tells that one is
+	// over, so leave it time to. Only live updates can show the change after that.
 	await Promise.all([waitForSubscription(page, 'accountBalances/*'), release()]);
 	await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 600)));
 	await anselmePB.collection('accountBalances').update(balance.id, { value: 330 });
@@ -555,6 +686,55 @@ for (const problem of ['is slow', 'was asked for by the previous page', 'fails']
 		await expect(page.getByText('Hardware store')).toBeVisible();
 	});
 }
+
+test('a late confirmation from an earlier visit does not count for the next one', async ({
+	page
+}) => {
+	const barnaby = await seedUser('barnaby');
+	const account = await seedAccount({
+		name: 'Everyday card',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Checking',
+		owner: barnaby.id
+	});
+	const purchase = { account: account.id, owner: barnaby.id, date: new Date().toISOString() };
+	await seedTransaction({ ...purchase, description: 'Flower stall', value: -9 });
+
+	await allowHoldingConfirmations(page);
+	await page.goto('/');
+	await signIn(page, barnaby.email);
+	await Promise.all([
+		waitForSubscription(page, 'accountBalances/*'),
+		goToPageViaSidebar(page, 'Settings')
+	]);
+	await page.evaluate(() => window.dispatchEvent(new Event('hold-confirmations-for-test')));
+	await Promise.all([
+		waitForSubscription(page, 'transactions/*'),
+		followSidebarLink(page, 'Transactions')
+	]);
+	await expect(page.getByText('Flower stall')).toBeVisible();
+	await Promise.all([
+		waitForSubscription(page, 'accountBalances/*'),
+		followSidebarLink(page, 'Settings')
+	]);
+
+	let release = () => {};
+	const gate = new Promise<void>((resolve) => (release = resolve));
+	await page.route('**/api/realtime', async (route) => {
+		if ((route.request().postData() ?? '').includes('transactions/*')) await gate;
+		await route.continue();
+	});
+	await followSidebarLink(page, 'Transactions');
+	await expect(page.getByText('Flower stall')).toBeVisible();
+	await page.evaluate(() => window.dispatchEvent(new Event('release-confirmations-for-test')));
+	await seedTransaction({ ...purchase, description: 'Key cutting', value: -14 });
+	// HACK: taking the late confirmation for this visit's is the bug, and nothing on the page tells that
+	// it happened, so leave it time to.
+	await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 600)));
+
+	release();
+	await expect(page.getByText('Key cutting')).toBeVisible();
+});
 
 test('live updates keep working after changing language', async ({ page }) => {
 	const solange = await seedUser('solange');

@@ -72,7 +72,7 @@ Current hooks:
 
 - **Balance calculation** — after transaction create/update/delete, enqueues affected account(s) for balance recalculation with a 250ms trailing-edge debounce
 - **Shares** — ownership/permission extensions on accounts and assets
-- **Last change** — `changes.go` tracks when something each user can read last changed, for the client's [recheck](../realtime/SKILL.md#recheck). `readersOf` mirrors the list rules, so a collection or rule that lets someone else read a record has to be added there
+- **Last change** — `changes.go` tracks when something each user can read last changed, for the client's [recheck](../realtime/SKILL.md#recheck). `readersOf` names the collections shared through an account or asset, so a new collection or way of sharing has to be added there
 - **Bulk import** — `/api/canutin/import` and `/api/canutin/import/revert` (see [pb-import.md](../pb-import/SKILL.md))
 
 Pattern for new hooks:

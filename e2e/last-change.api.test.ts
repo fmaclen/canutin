@@ -12,7 +12,8 @@ import {
 } from './pocketbase.helpers';
 
 // Subscribes again on the same connection for every question, as the server then sends the latest
-// change its user can read. Other tests writing at the same time change nothing for these users.
+// change its user can read. Other tests writing at the same time change nothing for these users, as long
+// as none writes an exchange rate without an owner, which everyone can read.
 async function trackLastChange(email: string) {
 	const pb = await getUserPB(email);
 	const connection = await fetch(`${PB_URL}/api/realtime`);
@@ -99,6 +100,26 @@ test('only a write to something a user can read counts as a change for them', as
 	await admin.collection('transactions').update(privatePurchase.id, { value: -30 });
 	await admin.collection('accounts').update(own.id, { name: 'Secret savings' });
 	expect(await hasChangedForPercival()).toBe(false);
+
+	// Labels, securities and balance types only become visible through a shared record that uses them
+	const label = await admin
+		.collection('transactionLabels')
+		.create({ name: 'Surprise party', owner: rosamund.id });
+	const security = await admin
+		.collection('securities')
+		.create({ name: 'Private fund', symbol: 'PRIV', owner: rosamund.id });
+	await admin.collection('balanceTypes').create({ name: 'Rainy day', owner: rosamund.id });
+	await admin.collection('securities').update(security.id, { symbol: 'PRVT' });
+	expect(await hasChangedForPercival()).toBe(false);
+	expect(await hasChangedForRosamund()).toBe(true);
+	await admin.collection('transactions').update(ticket.id, { labels: [label.id] });
+	expect(await hasChangedForPercival()).toBe(true);
+	await admin.collection('transactionLabels').update(label.id, { name: 'Travel' });
+	expect(await hasChangedForPercival()).toBe(true);
+	await admin.collection('balanceTypes').update(shared.balanceType, { name: 'Current' });
+	expect(await hasChangedForPercival()).toBe(true);
+	await admin.collection('transactionLabels').delete(label.id);
+	expect(await hasChangedForPercival()).toBe(true);
 
 	// Losing sight of a record is a change too
 	await admin.collection('transactions').update(ticket.id, { account: own.id });

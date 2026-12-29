@@ -89,13 +89,16 @@ stale and retries on its own backoff (first at ~1s, doubling, capped at 30s, pau
 hidden). The registry's triggers only make convergence _faster_; none of them is load-bearing for
 correctness.
 
-- **`canutin/subscribed` → [recheck](#recheck) the stores the server confirms for the first time on this
-  connection.** That covers the first connection, every later one, and a page that adds a topic. PocketBase
-  drops a connection that has been quiet for 5 minutes, so an idle tab goes through this all day. A resolved
+- **`canutin/subscribed` → [recheck](#recheck) the stores watching a topic the server was not sending
+  before.** It lists every topic of the connection and arrives in order, so comparing it with the previous
+  list covers the first connection, every later one, and a page that adds a topic. PocketBase drops a
+  connection that has been quiet for 5 minutes, so an idle tab goes through this all day. A resolved
   `subscribe()` is not that signal: the SDK also resolves it while another subscription to the same topic
   is still waiting.
-- **A refused subscription → a new connection after 2 seconds.** The SDK counts it as sent and never
-  repeats it on the same connection.
+- **A drop or a refused subscription → `retryRealtime` looks again after 2 seconds.** The SDK forgets to
+  reconnect when the connection drops before its first subscription is answered, and never repeats a refused
+  one on the same connection. A connection that is up but slow is left alone: replacing it would start the
+  wait over, forever on a slow enough link.
 - **Saved session changes → the SDK replaces the connection.** Every renewal, login and logout does
   this, and the SDK gives up if that one attempt fails. `connectRealtime` joins the attempt and retries
   every 2 seconds while anyone is signed in. Until the first subscription is confirmed the SDK ignores
