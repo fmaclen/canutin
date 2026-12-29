@@ -274,3 +274,83 @@ test('latest balance views show share recipients only the shared records and str
 		expect(await stranger.collection(collection).getFullList(), collection).toEqual([]);
 	}
 });
+
+test('share recipients see only the labels used on accounts shared with them', async () => {
+	const anselm = await seedUser('anselm');
+	const bettina = await seedUser('bettina');
+	const corbin = await seedUser('corbin');
+	const checking = {
+		owner: anselm.id,
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Checking'
+	};
+	const sharedAccount = await seedAccount({ name: 'Household checking', ...checking });
+	const privateAccount = await seedAccount({ name: 'Personal checking', ...checking });
+	const share = await seedAccountShare({
+		account: sharedAccount.id,
+		recipient: bettina.id,
+		recipientEmail: bettina.email,
+		grantedBy: anselm.id,
+		accessRole: 'VIEWER',
+		perspective: 'NORMAL',
+		includeInNetWorth: true
+	});
+	const rent = await seedTransactionLabel({ name: 'Rent', owner: anselm.id });
+	const utilities = await seedTransactionLabel({ name: 'Utilities', owner: anselm.id });
+	const medical = await seedTransactionLabel({ name: 'Medical', owner: anselm.id });
+	const unused = await seedTransactionLabel({ name: 'Unused', owner: anselm.id });
+	const own = await seedTransactionLabel({ name: 'Hobbies', owner: bettina.id });
+	const transaction = { owner: anselm.id, date: new Date().toISOString(), value: -50 };
+	const sharedTransaction = await seedTransaction({
+		...transaction,
+		account: sharedAccount.id,
+		description: 'Household bills',
+		labels: [rent.id, utilities.id]
+	});
+	await seedTransaction({
+		...transaction,
+		account: privateAccount.id,
+		description: 'Clinic visit',
+		labels: [medical.id]
+	});
+
+	const owner = await getUserPB(anselm.email);
+	const recipient = await getUserPB(bettina.email);
+	const stranger = await getUserPB(corbin.email);
+	const labels = [rent, utilities, medical, unused, own];
+	const expectVisible = async (client: PocketBase, visible: typeof labels) => {
+		const visibleIds = visible.map((label) => label.id).sort();
+		const listed = await client.collection('transactionLabels').getFullList();
+		expect(listed.map((label) => label.id).sort()).toEqual(visibleIds);
+		// Direct access goes through a separate rule that must agree with the list.
+		for (const label of labels) {
+			const record = client.collection('transactionLabels').getOne(label.id);
+			if (visibleIds.includes(label.id)) await expect(record).resolves.toMatchObject(label);
+			else await expect(record).rejects.toMatchObject({ status: 404 });
+		}
+	};
+	await expectVisible(owner, [rent, utilities, medical, unused]);
+	await expectVisible(recipient, [rent, utilities, own]);
+	await expectVisible(stranger, []);
+
+	// Seeing a shared label never allows changing it.
+	await expect(
+		recipient.collection('transactionLabels').update(rent.id, { name: 'Changed' })
+	).rejects.toMatchObject({ status: 404 });
+	await expect(recipient.collection('transactionLabels').delete(rent.id)).rejects.toMatchObject({
+		status: 404
+	});
+
+	// Taking a label off its only shared transaction hides it again.
+	await owner.collection('transactions').update(sharedTransaction.id, { labels: [utilities.id] });
+	await expectVisible(recipient, [utilities, own]);
+
+	await owner.collection('accountShares').delete(share.id);
+	await expectVisible(recipient, [own]);
+	await expectVisible(owner, [rent, utilities, medical, unused]);
+
+	// The view behind the sharing rule pairs labels with users, so clients cannot read it.
+	await expect(recipient.collection('sharedTransactionLabels').getFullList()).rejects.toMatchObject(
+		{ status: 403 }
+	);
+});

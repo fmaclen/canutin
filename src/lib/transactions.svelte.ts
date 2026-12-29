@@ -308,9 +308,7 @@ class TransactionsContext {
 		this.realtimeSubscribe(userId);
 		this.realtimeSubscribeLabels(userId);
 		this.syncFromUrl(false);
-		await this.labelsSync.refreshNow();
-		if (userId !== this._activeUserId) return;
-		await this.sync.refreshNow();
+		await Promise.all([this.labelsSync.refreshNow(), this.sync.refreshNow()]);
 	}
 
 	private async refreshLabels(token: number) {

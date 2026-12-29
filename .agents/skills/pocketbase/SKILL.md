@@ -44,6 +44,13 @@ views copy the list and view rules of `accountBalances`, `assetBalances`, and
 `securityBalances`. When a balance collection's rule changes, change its view's
 rule in the same migration flow.
 
+The `sharedTransactionLabels` view decides which labels a share recipient sees:
+`transactionLabels` rules read it instead of joining `transactions` through the
+JSON `labels` column, which no index can serve. Its `CROSS JOIN`s pin SQLite to
+starting from `accountShares`; a plain `JOIN` can scan every transaction. When
+the sharing rule on `transactions` changes, change this view's query in the same
+migration flow.
+
 ## Available APIs
 
 All PocketBase APIs are available to authenticated clients with the appropriate scope:
