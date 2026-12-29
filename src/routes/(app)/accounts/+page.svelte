@@ -19,8 +19,8 @@
 	import { m } from '$lib/paraglide/messages';
 	import {
 		PlaidConnectionsStatusOptions,
-		type PlaidConnectionsResponse,
-		type TransactionsResponse
+		type AccountTransactionCountsResponse,
+		type PlaidConnectionsResponse
 	} from '$lib/pocketbase.schema';
 	import { getPocketBaseContext } from '$lib/pocketbase.svelte';
 	import { TableSort } from '$lib/sorting.svelte';
@@ -162,20 +162,15 @@
 
 	async function refreshTransactionsTotals() {
 		try {
-			const txns = await pb.authedClient
-				.collection('transactions')
-				.getFullList<TransactionsResponse>({
-					fields: 'id,account,value,excluded',
+			const counts = await pb.authedClient
+				.collection('accountTransactionCounts')
+				.getFullList<AccountTransactionCountsResponse>({
+					fields: 'id,count',
 					requestKey: 'accounts:transactionsTotals'
 				});
-			const map = new SvelteMap<string, number>();
-			for (const txn of txns) {
-				const accountId = txn.account;
-				if (!accountId) continue;
-				map.set(accountId, (map.get(accountId) ?? 0) + 1);
-			}
 			transactionsCounts.clear();
-			for (const [accountId, count] of map) transactionsCounts.set(accountId, count);
+			// Accounts without transactions are left out, so the table can tell them apart from a count
+			for (const { id, count } of counts) if (count > 0) transactionsCounts.set(id, count);
 		} catch (error) {
 			pb.handleConnectionError(error, 'accounts', 'refresh_transactions_totals');
 		}

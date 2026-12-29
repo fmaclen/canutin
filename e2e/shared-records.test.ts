@@ -67,6 +67,7 @@ test('shared inverse account mirrors balances and transactions while allowing re
 	const accountRow = page.getByRole('row', { name: /Partner payable/ });
 	await expect(accountRow).toBeVisible();
 	await expect(accountRow).toContainText('$1,200.00');
+	await expect(accountRow.locator('td').nth(5)).toHaveText('1');
 
 	await goToPageViaSidebar(page, 'Transactions');
 	const transactionRow = page.getByRole('row', { name: /Repayment/ });
