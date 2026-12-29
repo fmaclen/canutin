@@ -94,6 +94,10 @@ correctness.
 - **Saved session changes → the SDK replaces the connection.** Every renewal, login and logout does
   this, and the SDK gives up if that one attempt fails. `connectRealtime` joins the attempt and retries
   every 2 seconds while anyone is signed in.
+- **A connection that will never send everything → replaced after 2 seconds.** SDK 0.30.0 leaves three of
+  these behind: one that drops before its first subscription is answered, one that had a subscription
+  refused, and one still being set up when the user changed, which the server ties to the previous user.
+  `retryRealtime` replaces only that connection. A newer one is left alone, however slow it is.
 - **`PB_CONNECT` stays subscribed for the life of the page**, signed out included. In SDK 0.30.0, a
   reconnect that finds no subscriptions never settles and blocks every later connection.
 - **`window` `online` while visible → mark every registered store stale and retry**, resetting

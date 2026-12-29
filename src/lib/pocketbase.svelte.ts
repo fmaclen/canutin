@@ -51,13 +51,20 @@ export class PocketBaseContext {
 				getTokenPayload(token).id !== record?.id ||
 				(response.status === 401 && token !== currentToken)
 			) {
+				// The server ties a connection to the user who subscribed on it, and the SDK does not
+				// replace one that was still being set up when the user changed
+				if (response.url.endsWith('/api/realtime')) this.retryRealtime();
 				throw new DOMException('The session that sent this request has ended', 'AbortError');
 			}
 			if (response.status === 401) toast.error(m.error_auth_failed(), { id: ToastId.AUTH_ERROR });
 			return data;
 		};
 		// The SDK queues its own reconnect right after this, so defer to join that attempt
-		this.authedClient.realtime.onDisconnect = () => queueMicrotask(() => this.connectRealtime());
+		this.authedClient.realtime.onDisconnect = () => {
+			queueMicrotask(() => this.connectRealtime());
+			// It cancels that reconnect when the connection drops before its first subscription is answered
+			this.retryRealtime();
+		};
 		if (!browser) return;
 		window.addEventListener('online', this._retryTrigger);
 		document.addEventListener('visibilitychange', this._retryTrigger);
@@ -95,6 +102,8 @@ export class PocketBaseContext {
 		});
 		subscription.catch((error) => {
 			if (isActive) this.handleSubscriptionError(error, 'realtime', `subscribe_${collection}`);
+			// Even when this store is gone, another may be relying on the same request
+			this.retryRealtime();
 		});
 		return () => {
 			isActive = false;
@@ -124,11 +133,23 @@ export class PocketBaseContext {
 			})
 		]).catch((error) => {
 			logError('pocketbase', 'realtime_connect', error);
-			clearTimeout(this._realtimeRetry);
-			this._realtimeRetry = setTimeout(() => {
-				if (!realtime.isConnected) this.connectRealtime();
-			}, REALTIME_RETRY_MS);
+			this.retryRealtime();
 		});
+	}
+
+	// Called when the current connection was lost or will never send everything it was asked for. Any
+	// other connection that is up by then is left alone, however slow it is.
+	private retryRealtime() {
+		const { authStore, realtime } = this.authedClient;
+		const { clientId } = realtime;
+		clearTimeout(this._realtimeRetry);
+		this._realtimeRetry = setTimeout(() => {
+			if (this._syncs.size === 0) return;
+			if (!realtime.isConnected) return this.connectRealtime();
+			// HACK: the SDK takes a refused subscription for sent and never repeats it on the same
+			// connection (pocketbase 0.30.0). Saving the session again is the public way to replace it.
+			if (realtime.clientId === clientId) authStore.save(authStore.token, authStore.record);
+		}, REALTIME_RETRY_MS);
 	}
 
 	// Storage wiped wholesale, by clearing site data for instance, takes the token without the SDK

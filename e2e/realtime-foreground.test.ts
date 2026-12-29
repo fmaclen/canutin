@@ -1,8 +1,10 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import { getTokenPayload } from 'pocketbase';
 
 import {
 	AccountsBalanceGroupOptions,
-	AssetsBalanceGroupOptions
+	AssetsBalanceGroupOptions,
+	SecurityTransactionsTypeOptions
 } from '../src/lib/pocketbase.schema';
 import {
 	captureRenewalTimer,
@@ -20,8 +22,72 @@ import {
 	seedAsset,
 	seedAssetBalance,
 	seedAssetShare,
+	seedSecurity,
+	seedTrade,
 	seedUser
 } from './pocketbase.helpers';
+
+type RealtimeWindow = Window & { __realtime: { sources: EventSource[]; events: string[] } };
+
+// Keeps the SDK's connections reachable, and records the events the server sends for one topic
+async function trackRealtime(page: Page, topic: string) {
+	await page.addInitScript((topic) => {
+		const NativeEventSource = window.EventSource;
+		const realtime = { sources: [] as EventSource[], events: [] as string[] };
+		Object.assign(window, { __realtime: realtime });
+		window.EventSource = class extends NativeEventSource {
+			constructor(url: string | URL, init?: EventSourceInit) {
+				super(url, init);
+				realtime.sources.push(this);
+				this.addEventListener(topic, (event) => realtime.events.push(event.data));
+			}
+		};
+	}, topic);
+}
+
+async function dropRealtime(page: Page) {
+	await page.evaluate(() => {
+		const { sources } = (window as unknown as RealtimeWindow).__realtime;
+		for (const source of sources) source.dispatchEvent(new Event('error'));
+	});
+}
+
+function realtimeRecords(page: Page) {
+	return page.evaluate(() =>
+		(window as unknown as RealtimeWindow).__realtime.events.map((data) => JSON.parse(data).record)
+	);
+}
+
+// Waits until the server accepts this user's subscription to a topic, and then for a load that started
+// afterwards. Only an event can bring in a change made after that.
+function waitForCatchUp(page: Page, userId: string, topic: string, collection: string) {
+	let subscribedAt = Infinity;
+	return page.waitForEvent('requestfinished', async (request) => {
+		const response = await request.response();
+		if (!response?.ok()) return false;
+		const { pathname } = new URL(request.url());
+		const { startTime, responseStart } = request.timing();
+		if (pathname === `/api/collections/${collection}/records`) return startTime > subscribedAt;
+		if (
+			pathname === '/api/realtime' &&
+			(request.postData() ?? '').includes(topic) &&
+			getTokenPayload(request.headers().authorization ?? '').id === userId
+		) {
+			subscribedAt = Math.min(subscribedAt, startTime + responseStart);
+		}
+		return false;
+	});
+}
+
+// Follows the link itself: loading the page afresh would hide a broken connection
+async function followSidebarLink(page: Page, name: string) {
+	const link = page.getByRole('link', { name, exact: true });
+	if (!(await link.isVisible())) {
+		await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
+		await expect(link).toBeVisible();
+	}
+	await link.click();
+}
 
 for (const signal of ['visibilitychange', 'online', 'reload']) {
 	test(`net worth recovers silently missed shares on ${signal}`, async ({ page }) => {
@@ -158,12 +224,7 @@ for (const signal of ['visibilitychange', 'online', 'reload']) {
 		}
 
 		// Keep the same app stores when navigating, so navigation cannot repair missing shares.
-		const balanceSheetLink = page.getByRole('link', { name: 'Balance sheet', exact: true });
-		if (!(await balanceSheetLink.isVisible())) {
-			await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
-			await expect(balanceSheetLink).toBeVisible();
-		}
-		await balanceSheetLink.click();
+		await followSidebarLink(page, 'Balance sheet');
 		await expect(page.getByRole('link', { name: ownedAccount.name, exact: true })).toBeVisible();
 		await expect(page.getByRole('link', { name: account.name, exact: true })).toBeVisible();
 		await expect(page.getByRole('link', { name: asset.name, exact: true })).toBeVisible();
@@ -295,18 +356,7 @@ test('live updates work for the next login after logging out while they were dow
 
 test('a session revoked elsewhere returns to login once live updates drop', async ({ page }) => {
 	const teodora = await seedUser('teodora');
-	// Track the SDK's EventSource so the test can report a dropped connection on it
-	await page.addInitScript(() => {
-		const NativeEventSource = window.EventSource;
-		const sources: EventSource[] = [];
-		Object.assign(window, { __realtimeSources: sources });
-		window.EventSource = class extends NativeEventSource {
-			constructor(url: string | URL, init?: EventSourceInit) {
-				super(url, init);
-				sources.push(this);
-			}
-		};
-	});
+	await trackRealtime(page, 'accountBalances/*');
 
 	await page.goto('/');
 	await Promise.all([
@@ -326,10 +376,7 @@ test('a session revoked elsewhere returns to login once live updates drop', asyn
 		.update(teodora.id, { password: 'a-new-password', passwordConfirm: 'a-new-password' });
 	await expect(page.getByRole('region', { name: 'Net worth' })).toBeVisible();
 
-	await page.evaluate(() => {
-		const sources = (window as unknown as { __realtimeSources: EventSource[] }).__realtimeSources;
-		for (const source of sources) source.dispatchEvent(new Event('error'));
-	});
+	await dropRealtime(page);
 	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
 	await expect(page.getByText('Your session has expired')).toBeVisible();
 });
@@ -399,15 +446,197 @@ test('live updates keep working after changing language', async ({ page }) => {
 	await page.getByRole('button', { name: 'Guardar' }).click();
 	await expect(page.getByText('Interface', { exact: true })).toBeVisible();
 
-	// Follow the link itself: loading the page afresh would hide a broken connection
-	const bigPicture = page.getByRole('link', { name: 'The big picture' });
-	if (!(await bigPicture.isVisible())) {
-		await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
-		await expect(bigPicture).toBeVisible();
-	}
-	await bigPicture.click();
+	await followSidebarLink(page, 'The big picture');
 	const netWorth = page.getByRole('region', { name: 'Net worth' });
 	await expect(netWorth).toContainText('$120');
 	await solangePB.collection('accountBalances').update(balance.id, { value: 175 });
 	await expect(netWorth).toContainText('$175');
+});
+
+test('live updates start after the connection drops while it is being set up', async ({ page }) => {
+	const perpetua = await seedUser('perpetua');
+	const account = await seedAccount({
+		name: 'Bicycle fund',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Savings',
+		owner: perpetua.id
+	});
+	const balance = await seedAccountBalance({
+		account: account.id,
+		owner: perpetua.id,
+		asOf: new Date().toISOString(),
+		value: 410
+	});
+	const perpetuaPB = await getUserPB(perpetua.email);
+
+	// The connection opens, but its first subscription is never answered
+	await trackRealtime(page, 'accountBalances/*');
+	let isFirstSubscription = true;
+	await page.route('**/api/realtime', async (route) => {
+		if (route.request().method() !== 'POST' || !isFirstSubscription) return route.continue();
+		isFirstSubscription = false;
+	});
+	await page.goto('/');
+	await Promise.all([
+		page.waitForRequest(
+			(request) => request.url().endsWith('/api/realtime') && request.method() === 'POST'
+		),
+		signIn(page, perpetua.email)
+	]);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$410');
+
+	const caughtUp = waitForCatchUp(page, perpetua.id, 'accountBalances/*', 'latestAccountBalances');
+	await dropRealtime(page);
+	await perpetuaPB.collection('accountBalances').update(balance.id, { value: 520 });
+	await caughtUp;
+	await expect(netWorth).toContainText('$520');
+
+	await perpetuaPB.collection('accountBalances').update(balance.id, { value: 630 });
+	await expect(netWorth).toContainText('$630');
+	expect(await realtimeRecords(page)).toContainEqual(expect.objectContaining({ value: 630 }));
+});
+
+test('live updates start for a page whose first subscription was refused', async ({ page }) => {
+	const evander = await seedUser('evander');
+	const account = await seedAccount({
+		name: 'Lakeside brokerage',
+		balanceGroup: AccountsBalanceGroupOptions.INVESTMENT,
+		balanceType: 'Brokerage',
+		owner: evander.id
+	});
+	const security = await seedSecurity({
+		name: 'Lakeside index',
+		symbol: 'LKS',
+		owner: evander.id
+	});
+	const trade = await seedTrade({
+		account: account.id,
+		owner: evander.id,
+		security: security.id,
+		date: new Date().toISOString(),
+		type: SecurityTransactionsTypeOptions.buy,
+		description: 'Opening purchase',
+		quantity: 1,
+		price: 100,
+		amount: 100,
+		fees: 0
+	});
+	const evanderPB = await getUserPB(evander.email);
+
+	await trackRealtime(page, 'securityTransactions/*');
+	let isFirstTradesSubscription = true;
+	await page.route('**/api/realtime', async (route) => {
+		const isTrades = (route.request().postData() ?? '').includes('securityTransactions/*');
+		if (!isTrades || !isFirstTradesSubscription) return route.continue();
+		isFirstTradesSubscription = false;
+		await route.fulfill({ status: 500, json: { status: 500, message: 'Unavailable', data: {} } });
+	});
+	await page.goto('/');
+	await Promise.all([
+		waitForCatchUp(page, evander.id, 'accounts/*', 'accounts'),
+		signIn(page, evander.email)
+	]);
+	// The balance sheet subscribes to nothing of its own, so leaving it does not send the refused
+	// subscription again
+	await followSidebarLink(page, 'Balance sheet');
+	await expect(page.getByRole('link', { name: account.name, exact: true })).toBeVisible();
+
+	const caughtUp = waitForCatchUp(
+		page,
+		evander.id,
+		'securityTransactions/*',
+		'securityTransactions'
+	);
+	await Promise.all([
+		page.waitForResponse(
+			(response) => response.url().endsWith('/api/realtime') && response.status() === 500
+		),
+		followSidebarLink(page, 'Trades')
+	]);
+	await expect(page.getByRole('link', { name: 'Opening purchase' })).toBeVisible();
+
+	await evanderPB
+		.collection('securityTransactions')
+		.update(trade.id, { description: 'Corrected purchase' });
+	await caughtUp;
+	await expect(page.getByRole('link', { name: 'Corrected purchase' })).toBeVisible();
+
+	await evanderPB
+		.collection('securityTransactions')
+		.update(trade.id, { description: 'Final purchase' });
+	await expect(page.getByRole('link', { name: 'Final purchase' })).toBeVisible();
+	expect(await realtimeRecords(page)).toContainEqual(
+		expect.objectContaining({ description: 'Final purchase' })
+	);
+});
+
+test('live updates belong to the next login when the user changes while they connect', async ({
+	page
+}) => {
+	const rosalind = await seedUser('rosalind');
+	const rosalindAccount = await seedAccount({
+		name: 'Pottery fund',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Savings',
+		owner: rosalind.id
+	});
+	const rosalindBalance = await seedAccountBalance({
+		account: rosalindAccount.id,
+		owner: rosalind.id,
+		asOf: new Date().toISOString(),
+		value: 7100
+	});
+	const rosalindPB = await getUserPB(rosalind.email);
+	const lucian = await seedUser('lucian');
+	const lucianAccount = await seedAccount({
+		name: 'Sailing fund',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Savings',
+		owner: lucian.id
+	});
+	const lucianBalance = await seedAccountBalance({
+		account: lucianAccount.id,
+		owner: lucian.id,
+		asOf: new Date().toISOString(),
+		value: 240
+	});
+	const lucianPB = await getUserPB(lucian.email);
+
+	// Rosalind's subscription only reaches the server once Lucian has logged in
+	await trackRealtime(page, 'accountBalances/*');
+	let release = () => {};
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route('**/api/realtime', async (route) => {
+		if (route.request().method() === 'POST') await gate;
+		await route.continue();
+	});
+	await page.goto('/');
+	await Promise.all([
+		page.waitForRequest(
+			(request) => request.url().endsWith('/api/realtime') && request.method() === 'POST'
+		),
+		signIn(page, rosalind.email)
+	]);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$7,100');
+	await logOut(page);
+	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
+	await signIn(page, lucian.email);
+	await expect(netWorth).toContainText('$240');
+
+	const caughtUp = waitForCatchUp(page, lucian.id, 'accountBalances/*', 'latestAccountBalances');
+	release();
+	await lucianPB.collection('accountBalances').update(lucianBalance.id, { value: 350 });
+	await caughtUp;
+	await expect(netWorth).toContainText('$350');
+
+	await rosalindPB.collection('accountBalances').update(rosalindBalance.id, { value: 7200 });
+	await lucianPB.collection('accountBalances').update(lucianBalance.id, { value: 460 });
+	await expect(netWorth).toContainText('$460');
+	const records = await realtimeRecords(page);
+	expect(records).toContainEqual(expect.objectContaining({ value: 460 }));
+	expect(records).not.toContainEqual(expect.objectContaining({ owner: rosalind.id }));
 });
