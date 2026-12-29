@@ -67,6 +67,36 @@ export async function renewSession(page: Page) {
 	await page.evaluate(() => (window as unknown as { __renewSession: () => void }).__renewSession());
 }
 
+// Keeps the SDK's EventSources reachable, so a test can report a dropped connection on them
+export async function trackRealtimeSources(page: Page) {
+	await page.addInitScript(() => {
+		const NativeEventSource = window.EventSource;
+		const sources: EventSource[] = [];
+		Object.assign(window, { __realtimeSources: sources });
+		window.EventSource = class extends NativeEventSource {
+			constructor(url: string | URL, init?: EventSourceInit) {
+				super(url, init);
+				sources.push(this);
+			}
+		};
+	});
+}
+
+export async function dropRealtime(page: Page) {
+	await page.evaluate(() => {
+		const sources = (window as unknown as { __realtimeSources: EventSource[] }).__realtimeSources;
+		for (const source of sources) source.dispatchEvent(new Event('error'));
+	});
+}
+
+export function waitForSubscription(page: Page, topic: string) {
+	return page.waitForResponse(
+		(response) =>
+			new URL(response.url()).pathname === '/api/realtime' &&
+			(response.request().postData() ?? '').includes(topic)
+	);
+}
+
 // Label → route map used by goToPageViaSidebar. Keep in sync with app-sidebar.svelte,
 // nav-user.svelte, and settings/+layout.svelte (Imports and AI agents live in the settings SubNav).
 const SIDEBAR_ROUTES: Record<string, string> = {

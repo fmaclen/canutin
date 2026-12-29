@@ -11,7 +11,7 @@ PocketBase realtime subscriptions drive live data updates. Context stores in `sr
 subscribe to collection changes and refresh UI state accordingly. Every realtime store follows one
 model: **realtime events are pure invalidation signals** — each marks the store stale and schedules a
 debounced, latest-request-wins full refetch, and the fresh snapshot replaces the whole cache. Events
-are never patched into local state. A new connection triggers a [recheck](#recheck) instead.
+are never patched into local state. A confirmed subscription triggers a [recheck](#recheck) instead.
 
 Staleness is **durable**: a store that missed an update stays marked stale until a refetch actually
 commits. A refetch that fails is never discarded — it keeps the flag and retries on a backoff. No
@@ -89,15 +89,18 @@ stale and retries on its own backoff (first at ~1s, doubling, capped at 30s, pau
 hidden). The registry's triggers only make convergence _faster_; none of them is load-bearing for
 correctness.
 
-- **`PB_CONNECT` → [recheck](#recheck) every registered store**, on the first connection and every later
-  one. PocketBase drops a connection that has been quiet for 5 minutes, so an idle tab goes through this
-  all day.
-- **A subscription added later is confirmed → recheck that store.** Joining a collection the server
-  already sends events for leaves no gap and skips it.
+- **`canutin/subscribed` → [recheck](#recheck) the stores the server confirms for the first time on this
+  connection.** That covers the first connection, every later one, and a page that adds a topic. PocketBase
+  drops a connection that has been quiet for 5 minutes, so an idle tab goes through this all day. A resolved
+  `subscribe()` is not that signal: the SDK also resolves it while another subscription to the same topic
+  is still waiting.
+- **A refused subscription → a new connection after 2 seconds.** The SDK counts it as sent and never
+  repeats it on the same connection.
 - **Saved session changes → the SDK replaces the connection.** Every renewal, login and logout does
   this, and the SDK gives up if that one attempt fails. `connectRealtime` joins the attempt and retries
-  every 2 seconds while anyone is signed in.
-- **`PB_CONNECT` stays subscribed for the life of the page**, signed out included. In SDK 0.30.0, a
+  every 2 seconds while anyone is signed in. Until the first subscription is confirmed the SDK ignores
+  session changes, so a confirmation that arrives after its user left starts a new connection.
+- **`canutin/subscribed` stays subscribed for the life of the page**, signed out included. In SDK 0.30.0, a
   reconnect that finds no subscriptions never settles and blocks every later connection.
 - **`window` `online` while visible → mark every registered store stale and retry**, resetting
   backoff. A silent socket can miss events without marking any store stale.
@@ -122,17 +125,20 @@ foreground and online recovery cannot rely on stores already being marked stale.
 
 ### Recheck
 
-Events are never replayed, so a store that loaded before the server started sending them may have
-missed a change. Every API response carries `X-Canutin-Revision`, a value the server replaces on each
-record write (`pocketbase/revision.go`). A sync keeps the last value seen _before_ its refresh started
-and, once events flow, compares it with a new `health.check`. The same value proves nothing was missed,
-so the data that is loaded, or still loading, stands. A different or absent value, a failed refresh or a
-new calendar day refetches.
+Events are never replayed, so a store that loaded before the server started sending them may have missed
+a change. Every API response carries the server's clock in `X-Canutin-Time`, and a sync keeps the last time
+seen _before_ its refresh started. Once a connection's topics are in place, the server sends
+`canutin/subscribed` over it with the time anything its user can read last changed
+(`pocketbase/changes.go`). If that came first, the data that is loaded, or still loading, already has it
+and stands. Everything else refetches: a later change, a server restart, a failed refresh, a load in flight
+when the connection dropped, and a new day by the local or the UTC calendar.
 
-The proof holds only for an answer requested after the confirmation, which is why
-`PocketBaseContext.recheck` drops a probe already in flight. The revision covers the whole server:
-another user's write costs a refetch, never a missed change. Other specs write to the same server too,
-so a test that expects no refetch pins the header, as `e2e/realtime-foreground.test.ts` does.
+- The time covers all of a user's records, not one store's. After any change, the next connection refetches
+  the stores that loaded before it, once.
+- PocketBase picks who to tell about a delete before running it, so a page that subscribes in the middle of
+  a long delete can miss it until the next connection or return to the tab.
+- Writes that skip PocketBase's model hooks, such as raw SQL, are invisible to events and to this. Returning
+  to the tab picks them up.
 
 ## Server-side debouncing (Go hooks)
 

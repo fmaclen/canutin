@@ -73,10 +73,6 @@ System fields present on every record of a regular collection: ` + "`id`" + ` (1
 per-collection tables below. The ` + "`latest*Balances`" + ` views are the exception: their rows carry
 ` + "`id`" + ` but no ` + "`created`" + ` or ` + "`updated`" + `, so sort them by ` + "`asOf`" + ` or ` + "`id`" + ` instead.
 
-Every ` + "`/api/`" + ` response carries an ` + "`X-Canutin-Revision`" + ` header that changes whenever any record on
-the server is created, updated, or deleted. The same value on two responses means nothing changed in
-between, so data already read is still current. Compare it for equality only.
-
 Reading the rule strings below:
 
 - ` + "`@request.auth.id`" + ` is the id of the authenticated caller. A rule like
@@ -119,6 +115,12 @@ const skillCustomEndpointsSection = "## Custom endpoints\n\n" +
 	"`{ setupReady, demoEnabled, plausibleDomain, plausibleScriptUrl }`. " +
 	"`setupReady` indicates whether an administrator has been provisioned. " +
 	"The remaining fields expose the demo flag and public analytics settings from the running server; no credentials are returned.\n" +
+	"- `canutin/subscribed` — a realtime topic, not a route. A connection that includes it receives " +
+	"`{ topics, lastChange }` each time its subscriptions are in place. `lastChange` is the server time of the " +
+	"latest create, update, or delete of a record the user can read, or of one that gave or took away access. Every " +
+	"`/api/` response carries the server time from before it ran in `X-Canutin-Time`. Times are opaque " +
+	"`run.microseconds` strings: compare them only when `run` matches, because it changes when the server restarts. " +
+	"Writes made directly in the database or with SQL are not tracked.\n" +
 	"- `POST /api/canutin/import` — requires any authenticated token. Body is an import " +
 	"payload with a required `sessionLabel` and optional per-collection arrays; the exact field " +
 	"shape of each array is generated under **Import payload shape** below. At least one quote is " +

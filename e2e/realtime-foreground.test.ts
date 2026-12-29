@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 import {
 	AccountsBalanceGroupOptions,
@@ -6,10 +6,13 @@ import {
 } from '../src/lib/pocketbase.schema';
 import {
 	captureRenewalTimer,
+	dropRealtime,
 	goToPageViaSidebar,
 	logOut,
 	renewSession,
-	signIn
+	signIn,
+	trackRealtimeSources,
+	waitForSubscription
 } from './playwright.helpers';
 import {
 	getAdminPB,
@@ -23,6 +26,14 @@ import {
 	seedTransaction,
 	seedUser
 } from './pocketbase.helpers';
+
+// Follows the link itself: loading the page afresh would hide a broken connection. Phones keep a rail
+// of the same links on screen at all times.
+async function followSidebarLink(page: Page, name: string) {
+	const isPhone = (page.viewportSize()?.width ?? 0) < 768;
+	const sidebar = isPhone ? page.getByRole('navigation', { name: 'Sections' }) : page;
+	await sidebar.getByRole('link', { name, exact: true }).click();
+}
 
 for (const signal of ['visibilitychange', 'online', 'reload']) {
 	test(`net worth recovers silently missed shares on ${signal}`, async ({ page }) => {
@@ -159,12 +170,7 @@ for (const signal of ['visibilitychange', 'online', 'reload']) {
 		}
 
 		// Keep the same app stores when navigating, so navigation cannot repair missing shares.
-		const balanceSheetLink = page.getByRole('link', { name: 'Balance sheet', exact: true });
-		if (!(await balanceSheetLink.isVisible())) {
-			await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
-			await expect(balanceSheetLink).toBeVisible();
-		}
-		await balanceSheetLink.click();
+		await followSidebarLink(page, 'Balance sheet');
 		await expect(page.getByRole('link', { name: ownedAccount.name, exact: true })).toBeVisible();
 		await expect(page.getByRole('link', { name: account.name, exact: true })).toBeVisible();
 		await expect(page.getByRole('link', { name: asset.name, exact: true })).toBeVisible();
@@ -189,14 +195,7 @@ test('live updates recover when reconnecting after a session renewal fails', asy
 
 	await captureRenewalTimer(page);
 	await page.goto('/');
-	await Promise.all([
-		page.waitForResponse(
-			(response) =>
-				new URL(response.url()).pathname === '/api/realtime' &&
-				(response.request().postData() ?? '').includes('accountBalances/*')
-		),
-		signIn(page, maribel.email)
-	]);
+	await Promise.all([waitForSubscription(page, 'accountBalances/*'), signIn(page, maribel.email)]);
 	const netWorth = page.getByRole('region', { name: 'Net worth' });
 	await expect(netWorth).toContainText('$1,500');
 
@@ -281,14 +280,7 @@ test('live updates work for the next login after logging out while they were dow
 	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
 
 	await page.unroute('**/api/realtime');
-	await Promise.all([
-		page.waitForResponse(
-			(response) =>
-				new URL(response.url()).pathname === '/api/realtime' &&
-				(response.request().postData() ?? '').includes('accountBalances/*')
-		),
-		signIn(page, philippa.email)
-	]);
+	await Promise.all([waitForSubscription(page, 'accountBalances/*'), signIn(page, philippa.email)]);
 	await expect(netWorth).toContainText('$600');
 	await philippaPB.collection('accountBalances').update(balance.id, { value: 725 });
 	await expect(netWorth).toContainText('$725');
@@ -296,28 +288,10 @@ test('live updates work for the next login after logging out while they were dow
 
 test('a session revoked elsewhere returns to login once live updates drop', async ({ page }) => {
 	const teodora = await seedUser('teodora');
-	// Track the SDK's EventSource so the test can report a dropped connection on it
-	await page.addInitScript(() => {
-		const NativeEventSource = window.EventSource;
-		const sources: EventSource[] = [];
-		Object.assign(window, { __realtimeSources: sources });
-		window.EventSource = class extends NativeEventSource {
-			constructor(url: string | URL, init?: EventSourceInit) {
-				super(url, init);
-				sources.push(this);
-			}
-		};
-	});
+	await trackRealtimeSources(page);
 
 	await page.goto('/');
-	await Promise.all([
-		page.waitForResponse(
-			(response) =>
-				new URL(response.url()).pathname === '/api/realtime' &&
-				(response.request().postData() ?? '').includes('accountBalances/*')
-		),
-		signIn(page, teodora.email)
-	]);
+	await Promise.all([waitForSubscription(page, 'accountBalances/*'), signIn(page, teodora.email)]);
 	await expect(page.getByRole('region', { name: 'Net worth' })).toBeVisible();
 
 	// Changing the password anywhere invalidates every token issued before it
@@ -327,10 +301,7 @@ test('a session revoked elsewhere returns to login once live updates drop', asyn
 		.update(teodora.id, { password: 'a-new-password', passwordConfirm: 'a-new-password' });
 	await expect(page.getByRole('region', { name: 'Net worth' })).toBeVisible();
 
-	await page.evaluate(() => {
-		const sources = (window as unknown as { __realtimeSources: EventSource[] }).__realtimeSources;
-		for (const source of sources) source.dispatchEvent(new Event('error'));
-	});
+	await dropRealtime(page);
 	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
 	await expect(page.getByText('Your session has expired')).toBeVisible();
 });
@@ -394,67 +365,6 @@ test('changes made while live updates are still connecting are not missed', asyn
 	await expect(netWorth).toContainText('$3,950');
 });
 
-test('an earlier answer from the server cannot hide a change made while connecting', async ({
-	page
-}) => {
-	const clothilde = await seedUser('clothilde');
-	const asset = await seedAsset({
-		name: 'Grand piano',
-		balanceGroup: AssetsBalanceGroupOptions.OTHER,
-		balanceType: 'Other asset',
-		owner: clothilde.id
-	});
-	const balance = await seedAssetBalance({
-		asset: asset.id,
-		owner: clothilde.id,
-		asOf: new Date().toISOString(),
-		marketValue: 5000
-	});
-	const clothildePB = await getUserPB(clothilde.email);
-
-	// Failing one store's first load makes it ask whether the server is reachable
-	let hasFailed = false;
-	await page.route('**/api/collections/accounts/records**', async (route) => {
-		if (hasFailed) return route.continue();
-		hasFailed = true;
-		await route.fulfill({ status: 500, json: {} });
-	});
-	// That question is answered before the change, but the answer only arrives after it
-	let markAnswered = () => {};
-	const answered = new Promise<void>((resolve) => (markAnswered = resolve));
-	let releaseAnswer = () => {};
-	const answerGate = new Promise<void>((resolve) => (releaseAnswer = resolve));
-	let isFirstAnswer = true;
-	await page.route('**/api/health', async (route) => {
-		if (!isFirstAnswer) return route.continue();
-		isFirstAnswer = false;
-		const response = await route.fetch();
-		markAnswered();
-		await answerGate;
-		await route.fulfill({ response });
-	});
-	let connect = () => {};
-	const connectGate = new Promise<void>((resolve) => (connect = resolve));
-	await page.route('**/api/realtime', async (route) => {
-		if (route.request().method() === 'POST') await connectGate;
-		await route.continue();
-	});
-
-	await page.goto('/');
-	await signIn(page, clothilde.email);
-	const netWorth = page.getByRole('region', { name: 'Net worth' });
-	await expect(netWorth).toContainText('$5,000');
-	await answered;
-	await clothildePB.collection('assetBalances').update(balance.id, { marketValue: 6500 });
-	await expect(netWorth).toContainText('$5,000');
-
-	// The early answer is still on its way here, so only a fresh one can reveal the change
-	connect();
-	await expect(netWorth).toContainText('$6,500');
-	releaseAnswer();
-	await expect(netWorth).toContainText('$6,500');
-});
-
 test('connecting and reconnecting load nothing again when nothing changed', async ({ page }) => {
 	const ottoline = await seedUser('ottoline');
 	const account = await seedAccount({
@@ -470,89 +380,181 @@ test('connecting and reconnecting load nothing again when nothing changed', asyn
 		value: 300
 	});
 	const ottolinePB = await getUserPB(ottoline.email);
-
-	// Other tests write to this server all the time, so have it report that nothing changed
 	let balanceLoads = 0;
-	await page.route('**/api/**', async (route) => {
-		const { pathname } = new URL(route.request().url());
-		if (pathname === '/api/realtime') return route.continue();
-		if (pathname.includes('latestAccountBalances')) balanceLoads++;
-		const response = await route.fetch();
-		await route.fulfill({
-			response,
-			headers: { ...response.headers(), 'x-canutin-revision': 'unchanged' }
-		});
+	page.on('request', (request) => {
+		if (request.url().includes('latestAccountBalances')) balanceLoads++;
 	});
-	const checked = () =>
-		page.waitForResponse((response) => new URL(response.url()).pathname === '/api/health');
+	// HACK: loading again after connecting is the bug, and nothing on the page tells that it happened,
+	// so leave it time to.
+	const settle = () => page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 600)));
 
-	await captureRenewalTimer(page);
+	await trackRealtimeSources(page);
 	await page.goto('/');
-	await Promise.all([checked(), signIn(page, ottoline.email)]);
+	await Promise.all([waitForSubscription(page, 'accountBalances/*'), signIn(page, ottoline.email)]);
 	const netWorth = page.getByRole('region', { name: 'Net worth' });
 	await expect(netWorth).toContainText('$300');
+	await settle();
+	await Promise.all([waitForSubscription(page, 'accountBalances/*'), dropRealtime(page)]);
+	await settle();
 
-	// An event still loads the change. Its load is the second one, so connecting added none.
+	// An event still loads the change. Its load is the second one, so neither connection added any.
 	await ottolinePB.collection('accountBalances').update(balance.id, { value: 450 });
 	await expect(netWorth).toContainText('$450');
 	expect(balanceLoads).toBe(2);
-
-	// Renewing the session replaces the live connection
-	await Promise.all([checked(), renewSession(page)]);
-	await ottolinePB.collection('accountBalances').update(balance.id, { value: 575 });
-	await expect(netWorth).toContainText('$575');
-	expect(balanceLoads).toBe(3);
 });
 
-test('changes made while a page is still subscribing are not missed', async ({ page }) => {
-	const eugenie = await seedUser('eugenie');
+test('a load that hangs when the connection drops is started over', async ({ page }) => {
+	const florimond = await seedUser('florimond');
 	const account = await seedAccount({
-		name: 'Groceries card',
+		name: 'Boat fund',
 		balanceGroup: AccountsBalanceGroupOptions.CASH,
-		balanceType: 'Checking',
-		owner: eugenie.id
+		balanceType: 'Savings',
+		owner: florimond.id
 	});
-	await seedTransaction({
+	await seedAccountBalance({
 		account: account.id,
-		owner: eugenie.id,
-		date: new Date().toISOString(),
-		description: 'Corner bakery',
-		value: -12
+		owner: florimond.id,
+		asOf: new Date().toISOString(),
+		value: 640
 	});
 
-	// Settings watches no transactions, so opening the list from there is what subscribes to them
-	await page.goto('/');
-	await signIn(page, eugenie.email);
-	await goToPageViaSidebar(page, 'Settings');
-	await expect(page.getByText('Interface', { exact: true })).toBeVisible();
-	let release = () => {};
-	const gate = new Promise<void>((resolve) => {
-		release = resolve;
+	await trackRealtimeSources(page);
+	let isFirstLoad = true;
+	await page.route('**/api/collections/latestAccountBalances/**', async (route) => {
+		if (!isFirstLoad) return route.continue();
+		isFirstLoad = false;
 	});
+	await page.goto('/');
+	await Promise.all([
+		waitForSubscription(page, 'accountBalances/*'),
+		signIn(page, florimond.email)
+	]);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).not.toContainText('$640');
+
+	await dropRealtime(page);
+	await expect(netWorth).toContainText('$640');
+});
+
+test('clearing site data returns to login when only the connection is renewed', async ({
+	page
+}) => {
+	const evariste = await seedUser('evariste');
+	const account = await seedAccount({
+		name: 'Nest egg',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Savings',
+		owner: evariste.id
+	});
+	await seedAccountBalance({
+		account: account.id,
+		owner: evariste.id,
+		asOf: new Date().toISOString(),
+		value: 7100
+	});
+
+	await trackRealtimeSources(page);
+	await page.goto('/');
+	await Promise.all([waitForSubscription(page, 'accountBalances/*'), signIn(page, evariste.email)]);
+	await expect(page.getByRole('region', { name: 'Net worth' })).toContainText('$7,100');
+
+	await page.evaluate(() => localStorage.clear());
+	await dropRealtime(page);
+	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
+	await expect(page.getByText('$7,100')).not.toBeVisible();
+});
+
+test('live updates belong to the next login even while the previous one was still connecting', async ({
+	page
+}) => {
+	const sidonie = await seedUser('sidonie');
+	const anselme = await seedUser('anselme');
+	const account = await seedAccount({
+		name: 'New roof',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Savings',
+		owner: anselme.id
+	});
+	const balance = await seedAccountBalance({
+		account: account.id,
+		owner: anselme.id,
+		asOf: new Date().toISOString(),
+		value: 220
+	});
+	const anselmePB = await getUserPB(anselme.email);
+
+	let release = () => {};
+	const gate = new Promise<void>((resolve) => (release = resolve));
+	let isFirstSubscription = true;
 	await page.route('**/api/realtime', async (route) => {
-		if ((route.request().postData() ?? '').includes('transactions/*')) await gate;
+		if (route.request().method() === 'POST' && isFirstSubscription) {
+			isFirstSubscription = false;
+			await gate;
+		}
 		await route.continue();
 	});
-	const transactionsLink = page.getByRole('link', { name: 'Transactions', exact: true });
-	if (!(await transactionsLink.isVisible())) {
-		await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
-		await expect(transactionsLink).toBeVisible();
-	}
-	await transactionsLink.click();
-	await expect(page.getByText('Corner bakery')).toBeVisible();
+	await page.goto('/');
+	await signIn(page, sidonie.email);
+	await logOut(page);
+	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
+	await signIn(page, anselme.email);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$220');
 
-	await seedTransaction({
-		account: account.id,
-		owner: eugenie.id,
-		date: new Date().toISOString(),
-		description: 'Hardware store',
-		value: -34
-	});
-	await expect(page.getByText('Hardware store')).not.toBeVisible();
-
-	release();
-	await expect(page.getByText('Hardware store')).toBeVisible();
+	// The server now finishes setting up the connection for the user who left. Whatever the page loads in
+	// response is done before the change, so only live updates can show it.
+	await Promise.all([waitForSubscription(page, 'accountBalances/*'), release()]);
+	await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 600)));
+	await anselmePB.collection('accountBalances').update(balance.id, { value: 330 });
+	await expect(netWorth).toContainText('$330');
 });
+
+for (const problem of ['is slow', 'was asked for by the previous page', 'fails']) {
+	test(`changes are not missed when the subscription of a page ${problem}`, async ({ page }) => {
+		const eugenie = await seedUser('eugenie');
+		const account = await seedAccount({
+			name: 'Groceries card',
+			balanceGroup: AccountsBalanceGroupOptions.CASH,
+			balanceType: 'Checking',
+			owner: eugenie.id
+		});
+		const purchase = { account: account.id, owner: eugenie.id, date: new Date().toISOString() };
+		await seedTransaction({ ...purchase, description: 'Corner bakery', value: -12 });
+
+		// Settings watches no transactions, so the page opened from there is what subscribes to them
+		await page.goto('/');
+		await signIn(page, eugenie.email);
+		await Promise.all([
+			waitForSubscription(page, 'accountBalances/*'),
+			goToPageViaSidebar(page, 'Settings')
+		]);
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		let isFirstSubscription = true;
+		await page.route('**/api/realtime', async (route) => {
+			if (!(route.request().postData() ?? '').includes('transactions/*')) return route.continue();
+			await gate;
+			if (problem !== 'fails' || !isFirstSubscription) return route.continue();
+			isFirstSubscription = false;
+			await route.abort('failed');
+		});
+		if (problem === 'was asked for by the previous page') {
+			await followSidebarLink(page, 'The big picture');
+			await expect(page.getByRole('region', { name: 'Income per month' })).toBeVisible();
+		}
+		await followSidebarLink(page, 'Transactions');
+		await expect(page.getByText('Corner bakery')).toBeVisible();
+		// HACK: checking for changes before the server confirmed the subscription is the bug, and nothing
+		// on the page tells that it happened, so leave it time to.
+		await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 400)));
+
+		await seedTransaction({ ...purchase, description: 'Hardware store', value: -34 });
+		await expect(page.getByText('Hardware store')).not.toBeVisible();
+
+		release();
+		await expect(page.getByText('Hardware store')).toBeVisible();
+	});
+}
 
 test('live updates keep working after changing language', async ({ page }) => {
 	const solange = await seedUser('solange');
@@ -582,13 +584,7 @@ test('live updates keep working after changing language', async ({ page }) => {
 	await page.getByRole('button', { name: 'Guardar' }).click();
 	await expect(page.getByText('Interface', { exact: true })).toBeVisible();
 
-	// Follow the link itself: loading the page afresh would hide a broken connection
-	const bigPicture = page.getByRole('link', { name: 'The big picture' });
-	if (!(await bigPicture.isVisible())) {
-		await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
-		await expect(bigPicture).toBeVisible();
-	}
-	await bigPicture.click();
+	await followSidebarLink(page, 'The big picture');
 	const netWorth = page.getByRole('region', { name: 'Net worth' });
 	await expect(netWorth).toContainText('$120');
 	await solangePB.collection('accountBalances').update(balance.id, { value: 175 });
