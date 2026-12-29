@@ -85,33 +85,41 @@ Reference: `src/lib/pocketbase.svelte.ts` (`registerRealtimeSync`, `probeBackend
 
 **EventSource has no liveness detection.** A dropped network or a slept laptop routinely leaves the
 socket in `readyState === OPEN` forever: no `error` event, no `onDisconnect`, no `PB_CONNECT`, and
-therefore no reconnect from the SDK — which only reconnects on a transport error. The socket can even
-keep delivering events while the network is down, and every refetch they schedule fails. The SDK's
-reconnect path is real but covers only the cases where the transport actually errors.
+therefore no reconnect from the SDK — which only reconnects on a transport error or a saved session
+change. The socket can even keep delivering events while the network is down, and every refetch they
+schedule fails.
 
 That is why staleness is durable rather than trigger-driven: a failed refetch keeps the store marked
 stale and retries on its own backoff (first at ~1s, doubling, capped at 30s, paused while the tab is
 hidden). The registry's triggers only make convergence _faster_; none of them is load-bearing for
 correctness.
 
-- **`onDisconnect` with active subscriptions → mark every registered store stale.** The moment the
-  socket drops, everything is possibly stale, and the flag survives until a refetch commits.
+- **`onDisconnect` with active subscriptions → mark every registered store stale and retry.** The
+  moment the socket drops, everything is possibly stale, and the flag survives until a refetch
+  commits. The server refuses to reconnect a session revoked elsewhere, so `PB_CONNECT` never fires
+  for it; the refetch is what gets the 401 that returns the user to login.
 - **`PB_CONNECT` → retry the stale stores.** The most precise "backend is reachable again" signal
-  there is. A store that is not stale ignores it, so the initial connect costs nothing.
+  there is. After a drop or a failed attempt it first marks every store stale again, because a refetch that committed
+  while the socket was down missed whatever changed before the reconnect. An initial connect
+  that succeeds follows neither, so it costs nothing.
+- **Saved session changes → the SDK replaces the connection.** Every renewal, login and logout does
+  this, and the SDK gives up if that one attempt fails. `connectRealtime` joins the attempt and
+  retries until it connects, for as long as the session is valid.
 - **`window` `online` while visible → mark every registered store stale and retry**, resetting
   backoff. A silent socket can miss events without marking any store stale.
 - **`document` `visibilitychange` → visible → same.** Returning to the app always fetches a fresh
   snapshot, even if the last fetch succeeded and the socket never reported a disconnect. Retries
   pause while hidden and resume here.
 
-The last two are browser-only, so they are registered behind `browser` from `$app/environment`.
-They first await the auth context's session renewal, coalescing overlapping requests. An expired or
+The `online` and `visibilitychange` triggers are browser-only, so they are registered behind
+`browser` from `$app/environment`. They first await the auth context's session renewal, coalescing overlapping requests. An expired or
 rejected session returns to login instead of refetching financial records. See
 [saved sessions](../auth-system/SKILL.md#saved-sessions) for renewal and logout guarantees.
 
 An `online` event precedes real connectivity, so a retry round asks `pb.probeBackend()` first: one
 small `health.check` answers for every store, so a tick while the backend is down costs one request
-instead of a doomed refetch per store. It is a **gate the retry awaits, not a latch** — marking a
+instead of a doomed refetch per store. A 401 counts as reachable, since the server checks the token on
+every route. It is a **gate the retry awaits, not a latch** — marking a
 store stale is idempotent, so triggers arriving mid-round coalesce for free and none can be dropped.
 
 Testing this: dispatching an `error` event on the EventSource only exercises the SDK's own path — it

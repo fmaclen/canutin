@@ -6,6 +6,7 @@ import {
 } from '../src/lib/pocketbase.schema';
 import { signIn } from './playwright.helpers';
 import {
+	getAdminPB,
 	getUserPB,
 	seedAccount,
 	seedAccountBalance,
@@ -162,3 +163,128 @@ for (const signal of ['visibilitychange', 'online', 'reload']) {
 		await expect(page.getByRole('link', { name: asset.name, exact: true })).toBeVisible();
 	});
 }
+
+test('live updates recover when reconnecting after a session renewal fails', async ({ page }) => {
+	const maribel = await seedUser('maribel');
+	const account = await seedAccount({
+		name: 'Rainy day savings',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Savings',
+		owner: maribel.id
+	});
+	const balance = await seedAccountBalance({
+		account: account.id,
+		owner: maribel.id,
+		asOf: new Date().toISOString(),
+		value: 1500
+	});
+	const maribelPB = await getUserPB(maribel.email);
+
+	await page.goto('/');
+	await Promise.all([
+		page.waitForResponse(
+			(response) =>
+				new URL(response.url()).pathname === '/api/realtime' &&
+				(response.request().postData() ?? '').includes('accountBalances/*')
+		),
+		signIn(page, maribel.email)
+	]);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$1,500');
+
+	// Renewing the session replaces the live connection. Refuse the replacement while the refetch
+	// that comes with returning to the app still succeeds.
+	let isRealtimeDown = true;
+	await page.route('**/api/realtime', (route) =>
+		isRealtimeDown ? route.abort('failed') : route.continue()
+	);
+	await Promise.all([
+		page.waitForEvent('requestfailed', (request) => request.url().endsWith('/api/realtime')),
+		page.waitForResponse('**/api/collections/latestAccountBalances/records**'),
+		page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+	]);
+
+	// This change lands after the refetch and before live updates are back.
+	await maribelPB.collection('accountBalances').update(balance.id, { value: 2750 });
+	await expect(netWorth).toContainText('$1,500');
+
+	isRealtimeDown = false;
+	await expect(netWorth).toContainText('$2,750');
+});
+
+test('changes made before live updates first connect are not missed', async ({ page }) => {
+	const isidora = await seedUser('isidora');
+	const account = await seedAccount({
+		name: 'Holiday savings',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Savings',
+		owner: isidora.id
+	});
+	await seedAccountBalance({
+		account: account.id,
+		owner: isidora.id,
+		asOf: new Date().toISOString(),
+		value: 800
+	});
+
+	let isRealtimeDown = true;
+	await page.route('**/api/realtime', (route) =>
+		isRealtimeDown ? route.abort('failed') : route.continue()
+	);
+	await page.goto('/');
+	await signIn(page, isidora.email);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$800');
+
+	await seedAccountBalance({
+		account: account.id,
+		owner: isidora.id,
+		asOf: new Date().toISOString(),
+		value: 950
+	});
+	await expect(netWorth).toContainText('$800');
+
+	isRealtimeDown = false;
+	await expect(netWorth).toContainText('$950');
+});
+
+test('a session revoked elsewhere returns to login once live updates drop', async ({ page }) => {
+	const teodora = await seedUser('teodora');
+	// Track the SDK's EventSource so the test can report a dropped connection on it
+	await page.addInitScript(() => {
+		const NativeEventSource = window.EventSource;
+		const sources: EventSource[] = [];
+		Object.assign(window, { __realtimeSources: sources });
+		window.EventSource = class extends NativeEventSource {
+			constructor(url: string | URL, init?: EventSourceInit) {
+				super(url, init);
+				sources.push(this);
+			}
+		};
+	});
+
+	await page.goto('/');
+	await Promise.all([
+		page.waitForResponse(
+			(response) =>
+				new URL(response.url()).pathname === '/api/realtime' &&
+				(response.request().postData() ?? '').includes('accountBalances/*')
+		),
+		signIn(page, teodora.email)
+	]);
+	await expect(page.getByRole('region', { name: 'Net worth' })).toBeVisible();
+
+	// Changing the password anywhere invalidates every token issued before it
+	const admin = await getAdminPB();
+	await admin
+		.collection('users')
+		.update(teodora.id, { password: 'a-new-password', passwordConfirm: 'a-new-password' });
+	await expect(page.getByRole('region', { name: 'Net worth' })).toBeVisible();
+
+	await page.evaluate(() => {
+		const sources = (window as unknown as { __realtimeSources: EventSource[] }).__realtimeSources;
+		for (const source of sources) source.dispatchEvent(new Event('error'));
+	});
+	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
+	await expect(page.getByText('Your session has expired')).toBeVisible();
+});

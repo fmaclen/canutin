@@ -50,7 +50,11 @@ export class AuthContext {
 		const userId = this._pb.authStore.record?.id;
 		// The SDK saves refreshed credentials before resolving. Isolate that save so a response
 		// arriving after logout cannot restore the shared session.
-		const refreshClient = new PocketBase(this._pb.baseURL, new BaseAuthStore(), this._pb.lang);
+		const refreshClient = new PocketBase(
+			this._pb.baseURL,
+			new BaseAuthStore(),
+			this._pb.lang
+		).autoAuthRefresh(false);
 		refreshClient.authStore.save(token, this._pb.authStore.record);
 		const refresh = refreshClient
 			.collection('users')

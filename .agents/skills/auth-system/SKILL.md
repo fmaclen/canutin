@@ -60,6 +60,11 @@ still match. Logout, teardown, and a new login invalidate pending renewal result
 retain a still-valid session and log the failure, allowing data sync to retry when connectivity returns.
 A newer valid token for the same user, received from another tab, also allows data sync to continue.
 
+The SDK's own renewal timer and clear-on-401 are switched off on the app client. Both write to the
+shared auth store directly: a late timer renewal could revive a logged-out session, and clearing on a
+401 drops the token before `teardownSession()` can unsubscribe with it. Clients in scripts and test
+helpers switch the timer off too, because it keeps the process from exiting.
+
 ## Dev Credentials
 
 - Superadmin (auto-upserted by `scripts/pb-server.ts`): `superadmin@example.com` / `123qweasdzxc`
@@ -73,7 +78,7 @@ A newer valid token for the same user, received from another tab, also allows da
 ## Anti-patterns
 
 - **Rolling a custom session store** — trust the PocketBase SDK's auth store
-- **Storing tokens outside the SDK** — it handles persistence and refresh
+- **Storing tokens outside the SDK** — it handles persistence
 - **Protecting a route via manual checks** — use the `(app)` group layout
 - **Using `superadmin@example.com` in production** — dev only, never ship
 

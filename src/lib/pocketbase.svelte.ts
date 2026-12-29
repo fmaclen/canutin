@@ -16,6 +16,8 @@ enum ToastId {
 	AUTH_ERROR = 'auth-error'
 }
 
+const REALTIME_RETRY_MS = 2000;
+
 export class PocketBaseContext {
 	authedClient: TypedPocketBase;
 	onAuthInvalidated?: () => void;
@@ -23,6 +25,8 @@ export class PocketBaseContext {
 
 	private _syncs = new SvelteSet<StaleSync>();
 	private _syncListening = false;
+	private _realtimeDropped = false;
+	private _realtimeRetry: ReturnType<typeof setTimeout> | undefined;
 	private _probe: Promise<boolean> | null = null;
 	// Fires on the two browser signals that a dead connection may be usable again: the network
 	// coming back, and the tab becoming visible after a sleep/wake or a backgrounded stretch. While
@@ -41,7 +45,9 @@ export class PocketBaseContext {
 	};
 
 	constructor() {
-		this.authedClient = new PocketBase('/');
+		// AuthContext renews and tears down the session: its renewal cannot revive a session after
+		// logout, and its teardown unsubscribes before the token is gone.
+		this.authedClient = new PocketBase('/').autoAuthRefresh(false).autoClearAuthStore(false);
 	}
 
 	isSessionValid() {
@@ -56,9 +62,10 @@ export class PocketBaseContext {
 	// moment the socket drops, and the store stays stale until a refresh actually commits - so a
 	// session converges without a logout/login even if the first few attempts fail.
 	//
-	// The SDK only reconnects when the EventSource reports a transport error, and EventSource has no
-	// liveness detection: an offline network or a slept laptop routinely leaves the socket in an OPEN
-	// state that never errors, so `onDisconnect` never fires and nothing would mark the stores stale.
+	// The SDK only reconnects when the saved session changes or the EventSource reports a transport
+	// error, and EventSource has no liveness detection: an offline network or a slept laptop
+	// routinely leaves the socket in an OPEN state that never errors, so `onDisconnect` never fires
+	// and nothing would mark the stores stale.
 	// The browser's `online` and `visibilitychange` signals are therefore part of the recovery
 	// contract, not a nicety - they are the only trigger in the failing case.
 	registerRealtimeSync(sync: StaleSync) {
@@ -69,19 +76,46 @@ export class PocketBaseContext {
 			// Only a drop that had live subscriptions can have missed events; the SDK also reports this
 			// while negotiating the very first connection, which has nothing to miss yet.
 			if (activeSubscriptions.length === 0) return;
-			for (const sync of this._syncs) sync.markStale();
+			this._realtimeDropped = true;
+			// Retrying before the socket is back also covers a session revoked elsewhere: the server
+			// refuses its reconnects, so only a rejected refetch can return the user to login.
+			for (const sync of this._syncs) {
+				sync.markStale();
+				sync.retryNow();
+			}
+			// Deferred until the SDK has queued its own reconnect, so this joins it
+			queueMicrotask(() => this.connectRealtime());
 		};
-		// PB_CONNECT is the most precise "the backend is reachable again" signal available, but it
-		// carries no correctness of its own: it only pokes stores that already know they missed
-		// something, and a store that is not stale ignores it.
-		void this.authedClient.realtime
-			.subscribe('PB_CONNECT', () => {
-				for (const sync of this._syncs) sync.retryNow();
-			})
-			.catch((error) => logError('pocketbase', 'reconnect_subscribe', error));
+		this.connectRealtime();
 		if (!browser) return;
 		window.addEventListener('online', this._retryTrigger);
 		document.addEventListener('visibilitychange', this._retryTrigger);
+	}
+
+	// The SDK reconnects whenever the saved session changes, renewals included, and gives up if that
+	// attempt fails. After a transport error it retries by itself and this resolves immediately.
+	private connectRealtime() {
+		const { realtime } = this.authedClient;
+		Promise.all([
+			// Replaces the listener left by a failed attempt
+			realtime.unsubscribe('PB_CONNECT'),
+			realtime.subscribe('PB_CONNECT', () => {
+				// A refetch that committed while the socket was down cleared the flag, but missed
+				// whatever changed between that refetch and this connection.
+				if (this._realtimeDropped) for (const sync of this._syncs) sync.markStale();
+				this._realtimeDropped = false;
+				// Only stale stores refetch, so the first connection costs nothing
+				for (const sync of this._syncs) sync.retryNow();
+			})
+		]).catch((error) => {
+			logError('pocketbase', 'realtime_connect', error);
+			// Stores may have loaded already, so whatever changes before a retry connects is missed
+			this._realtimeDropped = true;
+			clearTimeout(this._realtimeRetry);
+			this._realtimeRetry = setTimeout(() => {
+				if (this.authedClient.authStore.isValid && !realtime.isConnected) this.connectRealtime();
+			}, REALTIME_RETRY_MS);
+		});
 	}
 
 	unregisterRealtimeSync(sync: StaleSync) {
@@ -98,7 +132,8 @@ export class PocketBaseContext {
 			.check({ requestKey: null })
 			.then(
 				() => true,
-				() => false
+				// A rejected token still proves the backend is up, and the refetch then ends the session
+				(error) => this.isAuthError(error)
 			)
 			.finally(() => {
 				this._probe = null;
