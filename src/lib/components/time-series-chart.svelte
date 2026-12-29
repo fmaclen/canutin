@@ -1,6 +1,6 @@
 <script lang="ts" generics="T extends { date: Date }">
 	import { scaleUtc } from 'd3-scale';
-	import { curveBumpX } from 'd3-shape';
+	import { curveBumpX, line } from 'd3-shape';
 	import { LineChart, type ChartState } from 'layerchart';
 	import { createAttachmentKey } from 'svelte/attachments';
 	import type { HTMLAttributes } from 'svelte/elements';
@@ -257,10 +257,33 @@
 	}
 
 	// A tick label reads against its neighbors - a month repeated across ticks says nothing, and
-	// so does a year repeated on every label - but the axis formats one tick at a time, so the
-	// labels are built for the whole tick list as it is handed over and looked up per tick here
-	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- lookup cache written during chart render, never read reactively
-	const xTickLabels = new Map<number, string>();
+	// so does a year repeated on every label - so the labels are built for the whole tick list
+	function labelXTicks(ticks: Date[]) {
+		// Ticks closer together than a month would repeat the same month name, so the
+		// whole axis drops to days once any two neighbors share one ("Jul 14"). The
+		// year is written the way the cashflow chart writes it, on the first label and
+		// on every tick that opens a new one ("Jul 14 '26")
+		const sharesMonth = ticks.some(
+			(tick, index) =>
+				index > 0 && tick.toISOString().slice(0, 7) === ticks[index - 1].toISOString().slice(0, 7)
+		);
+		const locale = getFormattingLocale();
+		const date = new Intl.DateTimeFormat(locale, {
+			month: 'short',
+			day: sharesMonth ? 'numeric' : undefined,
+			timeZone: 'UTC'
+		});
+		const year = new Intl.DateTimeFormat(locale, { year: '2-digit', timeZone: 'UTC' });
+		return ticks.map((tick, index) => {
+			const previous = ticks[index - 1];
+			const opensYear =
+				!previous || previous.toISOString().slice(0, 4) !== tick.toISOString().slice(0, 4);
+			return {
+				tick,
+				label: opensYear ? `${date.format(tick)} '${year.format(tick)}` : date.format(tick)
+			};
+		});
+	}
 </script>
 
 <svelte:window onpointerup={onWindowPointerUp} onpointercancel={onWindowPointerCancel} />
@@ -373,90 +396,74 @@
 							value: s.value
 						}))}
 						legend={hasLegend ? legendProps : false}
+						rule={false}
 						props={{
-							// opacity 1 opts out of layerchart's series highlight, which dims the other
-							// series to 0.1 while a spline or highlight point is hovered.
-							// motion 'none' everywhere: layerchart's mount/update tweens re-evaluate every
-							// mark's reactive props on each animation frame, which stalls the main thread
-							// for seconds when several charts mount at once.
-							spline: { curve: curveBumpX, opacity: 1, strokeWidth: 1.25, motion: 'none' },
-							xAxis: {
-								format: (v: Date) => xTickLabels.get(+v) ?? '',
-								ticks: (scale) => {
-									let ticks: Date[] = scale.ticks?.(isNarrowViewport.current ? 4 : 6) ?? [];
-									// Labels are centered on their tick and the plot reaches the card's edges, so a
-									// tick sitting within half a label of an edge is dropped rather than clipped
-									const [rangeStart, rangeEnd] = scale.range();
-									ticks = ticks.filter((tick) => {
-										const x = scale(tick);
-										return x - rangeStart >= 24 && rangeEnd - x >= 24;
-									});
-									// Ticks closer together than a month would repeat the same month name, so the
-									// whole axis drops to days once any two neighbors share one ("Jul 14"). The
-									// year is written the way the cashflow chart writes it, on the first label and
-									// on every tick that opens a new one ("Jul 14 '26")
-									const sharesMonth = ticks.some(
-										(tick, index) =>
-											index > 0 &&
-											tick.toISOString().slice(0, 7) === ticks[index - 1].toISOString().slice(0, 7)
-									);
-									const locale = getFormattingLocale();
-									const date = new Intl.DateTimeFormat(locale, {
-										month: 'short',
-										day: sharesMonth ? 'numeric' : undefined,
-										timeZone: 'UTC'
-									});
-									const year = new Intl.DateTimeFormat(locale, {
-										year: '2-digit',
-										timeZone: 'UTC'
-									});
-									xTickLabels.clear();
-									for (const [index, tick] of ticks.entries()) {
-										const previous = ticks[index - 1];
-										const opensYear =
-											!previous ||
-											previous.toISOString().slice(0, 4) !== tick.toISOString().slice(0, 4);
-										xTickLabels.set(
-											+tick,
-											opensYear ? `${date.format(tick)} '${year.format(tick)}` : date.format(tick)
-										);
-									}
-									return ticks;
-								},
-								motion: 'none'
-							},
-							yAxis: {
-								motion: 'none',
-								format: formatCompactAxisValue,
-								ticks: (scale) => {
-									const [min, max] = scale.domain();
-									return axisTicks(min, max);
-								},
-								// Without a gutter to sit in, the labels overlay the plot: flush with its left
-								// edge, resting just above their own tick, with a background-colored halo so they
-								// stay legible where a line runs underneath
-								tickLabelProps: {
-									textAnchor: 'start',
-									verticalAnchor: 'end',
-									dx: 0,
-									dy: -4,
-									class: 'stroke-background! stroke-2 [paint-order:stroke]'
-								}
-							},
-							grid: {
-								x: true,
-								// The horizontal rule marks where the series crosses between positive and
-								// negative. With every value on one side of zero there is no crossing to mark,
-								// and the y scale extrapolates past its domain, so the rule would still be
-								// drawn - stranded under the marks by the domain's padding, or off-plot
-								y: yExtent !== null && yExtent.min < 0 && yExtent.max > 0,
-								yTicks: [0],
-								xTicks: isNarrowViewport.current ? 4 : 6,
-								motion: 'none'
-							},
+							// motion 'none': layerchart's tweens re-evaluate every mark's reactive props on each
+							// animation frame, which stalls the main thread
 							highlight: { motion: 'none', points: { r: 3, opacity: 1 } }
 						}}
 					>
+						<!-- The grid, lines and axis labels are plain svg rather than layerchart's Grid, Spline and
+						Axis: each of those forwards its props through several components, and Svelte walks that
+						whole chain again for every mark whenever the data changes, which froze the page for
+						seconds on Trends -->
+						{#snippet grid({ context })}
+							{#each context.xScale.ticks?.(isNarrowViewport.current ? 4 : 6) ?? [] as tick (+tick)}
+								{@const x = context.xScale(tick)}
+								<line x1={x} y1={context.height} x2={x} y2={0} class="stroke-border/50" />
+							{/each}
+							<!-- The horizontal rule marks where the series crosses between positive and
+							negative. With every value on one side of zero there is no crossing to mark,
+							and the y scale extrapolates past its domain, so the rule would still be
+							drawn - stranded under the marks by the domain's padding, or off-plot -->
+							{#if yExtent !== null && yExtent.min < 0 && yExtent.max > 0}
+								{@const y = context.yScale(0)}
+								<line x1={0} y1={y} x2={context.width} y2={y} class="stroke-border/50" />
+							{/if}
+						{/snippet}
+						{#snippet marks({ context })}
+							{@const { xScale, yScale } = context}
+							{#each series.filter((s) => context.series.isVisible(s.key)) as s (s.key)}
+								<path
+									d={line<T>(
+										(row) => xScale(row.date),
+										(row) => yScale(s.value(row))
+									).curve(curveBumpX)(windowedRows)}
+									fill="none"
+									stroke={s.color}
+									stroke-width={1.25}
+								/>
+							{/each}
+						{/snippet}
+						{#snippet axis({ context })}
+							{@const [yMin, yMax] = context.yScale.domain()}
+							<!-- Without a gutter to sit in, the y labels overlay the plot: flush with its left
+							edge, resting just above their own tick, with a background-colored halo so they
+							stay legible where a line runs underneath -->
+							{#each axisTicks(yMin, yMax) as tick (tick)}
+								<text
+									y={context.yScale(tick) - 7.5}
+									class="fill-muted-foreground stroke-background! stroke-2 text-xs [paint-order:stroke]"
+									>{formatCompactAxisValue(tick)}</text
+								>
+							{/each}
+							<!-- Labels are centered on their tick and the plot reaches the card's edges, so a
+							tick sitting within half a label of an edge is dropped rather than clipped -->
+							{@const xTicks = (
+								context.xScale.ticks?.(isNarrowViewport.current ? 4 : 6) ?? []
+							).filter((tick: Date) => {
+								const x = context.xScale(tick);
+								return x >= 24 && context.width - x >= 24;
+							})}
+							{#each labelXTicks(xTicks) as { tick, label } (+tick)}
+								<text
+									x={context.xScale(tick)}
+									y={context.height + 15}
+									text-anchor="middle"
+									class="fill-muted-foreground text-xs">{label}</text
+								>
+							{/each}
+						{/snippet}
 						{#snippet aboveMarks({ context })}
 							{#if comparison}
 								{@const xA = context.xScale(comparison.a.date)}
