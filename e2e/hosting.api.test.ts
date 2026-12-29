@@ -34,6 +34,12 @@ test('PocketBase keeps API, admin and asset paths separate from the app fallback
 	expect(admin.status).toBe(200);
 	expect(await admin.text()).toContain('PocketBase');
 
+	// A reverse proxy that asks for a password forwards it; PocketBase must not read it as a token.
+	const proxied = await fetch(`${PB_URL}/_/`, {
+		headers: { Authorization: `Basic ${btoa('proxy:password')}` }
+	});
+	expect(proxied.status).toBe(200);
+
 	for (const path of ['/api/does-not-exist', '/_app/immutable/missing.js', '/missing.css']) {
 		const missing = await fetch(`${PB_URL}${path}`);
 		expect(missing.status).toBe(404);

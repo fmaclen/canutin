@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 const skillFrontmatter = `---
@@ -43,9 +43,10 @@ decide what that user can see and change.
 New user sessions last 14 days. A successful auth refresh before expiry issues a new
 14-day token; already-issued tokens retain their original expiry until renewed.
 
-Owned and shared financial records require valid authentication. Missing or expired
-tokens cannot read them. Collection list rules filter out inaccessible records, so
-an empty list does not establish that a session is valid.
+Owned and shared financial records require valid authentication. Any request sent with
+an expired or invalid token fails with a 401, public endpoints included; authenticate again
+without the ` + "`Authorization`" + ` header. Requests sent with no token are treated as anonymous:
+collection list rules filter out inaccessible records, so they get an empty list, not an error.
 `
 
 const skillConventionsSection = `## CRUD, filtering & expand conventions

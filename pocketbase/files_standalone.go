@@ -9,15 +9,15 @@ import (
 	"os"
 	"path/filepath"
 
+	"ganigeorgiev.com/pocketbase/pocketbase"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/plugins/jsvm"
+	"ganigeorgiev.com/pocketbase/pocketbase/plugins/migratecmd"
 	"github.com/dop251/goja"
 	"github.com/dop251/goja_nodejs/buffer"
 	"github.com/dop251/goja_nodejs/console"
 	"github.com/dop251/goja_nodejs/process"
 	"github.com/dop251/goja_nodejs/require"
-	"github.com/pocketbase/pocketbase"
-	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/plugins/jsvm"
-	"github.com/pocketbase/pocketbase/plugins/migratecmd"
 )
 
 // The `all:` prefix keeps the frontend's `_app` directory, which embed skips by default.
@@ -78,6 +78,7 @@ func registerEmbeddedMigrations() error {
 		jsvm.BindCore(vm)
 		jsvm.BindDbx(vm)
 		jsvm.BindSecurity(vm)
+		jsvm.BindInflector(vm)
 		jsvm.BindOS(vm)
 		jsvm.BindFilepath(vm)
 		jsvm.BindHTTP(vm)

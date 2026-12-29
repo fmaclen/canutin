@@ -23,6 +23,8 @@ Backend runtime and database for canutin. Custom Go hooks extend PocketBase with
 - Include token in `Authorization: Bearer <token>` for subsequent requests
 - Test helpers in `e2e/pocketbase.helpers.ts` already handle auth — use them instead of reimplementing
 
+PocketBase answers 401 to any request carrying an unknown or expired `Authorization` token, on every route. Requests without the header stay anonymous. `main.go` drops `Basic` credentials first, because a password-protected reverse proxy forwards its own.
+
 ## Collections
 
 Source of truth: `src/lib/pocketbase.schema.ts` (generated from live schema).
@@ -95,7 +97,7 @@ Pattern for new hooks:
 - **Hand-written migrations** — always go through the admin API
 - **Starting PocketBase by default** — follow the ownership rules in [local-servers](../local-servers/SKILL.md)
 - **Raw `app.Save()` Go calls for schema** — use the collection API endpoints so automigrate hooks fire
-- **Original Ozzo validation module** — use PocketBase's maintained fork (`github.com/pocketbase/ozzo-validation/v4`) so custom validation errors use the same types PocketBase recognizes
+- **Original Ozzo validation module** — use PocketBase's maintained fork (`ganigeorgiev.com/pocketbase/ozzo-validation/v4`) so custom validation errors use the same types PocketBase recognizes
 
 ## See Also
 
