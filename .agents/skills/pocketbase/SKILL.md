@@ -72,6 +72,7 @@ Current hooks:
 
 - **Balance calculation** — after transaction create/update/delete, enqueues affected account(s) for balance recalculation with a 250ms trailing-edge debounce
 - **Shares** — ownership/permission extensions on accounts and assets
+- **Data revision** — replaces the `X-Canutin-Revision` response header after every record write, for the client's [recheck](../realtime/SKILL.md#recheck). Raw SQL writes bypass it, as they do realtime events
 - **Bulk import** — `/api/canutin/import` and `/api/canutin/import/revert` (see [pb-import.md](../pb-import/SKILL.md))
 
 Pattern for new hooks:

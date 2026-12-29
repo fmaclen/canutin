@@ -85,6 +85,7 @@ func main() {
 		registerRates(e.App)
 		registerPlaid(e.App)
 		registerTelemetry(e.App)
+		registerRevision(e)
 
 		// A password prompt on the reverse proxy reaches here as Basic credentials. PocketBase would
 		// take them for an unknown token and answer 401, which locks people out of the admin UI.

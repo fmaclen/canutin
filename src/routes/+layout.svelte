@@ -22,7 +22,7 @@
 
 	let { children, data }: LayoutProps = $props();
 
-	const pb = setPocketBaseContext();
+	const pb = setPocketBaseContext(untrack(() => data.revision));
 	const auth = setAuthContext(pb.authedClient);
 	setDemoContext(
 		auth,

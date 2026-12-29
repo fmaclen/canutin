@@ -9,9 +9,9 @@ description: PocketBase realtime subscriptions, debouncing, subscription lifecyc
 
 PocketBase realtime subscriptions drive live data updates. Context stores in `src/lib/*.svelte.ts`
 subscribe to collection changes and refresh UI state accordingly. Every realtime store follows one
-model: **realtime events and reconnects are pure invalidation signals** — each marks the store stale
-and schedules a debounced, latest-request-wins full refetch, and the fresh snapshot replaces the
-whole cache. Events are never patched into local state.
+model: **realtime events are pure invalidation signals** — each marks the store stale and schedules a
+debounced, latest-request-wins full refetch, and the fresh snapshot replaces the whole cache. Events
+are never patched into local state. A new connection triggers a [recheck](#recheck) instead.
 
 Staleness is **durable**: a store that missed an update stays marked stale until a refetch actually
 commits. A refetch that fails is never discarded — it keeps the flag and retries on a backoff. No
@@ -45,7 +45,8 @@ when the user changes, so a store never handles a user change itself. `src/lib/s
 `src/lib/realtime-sync.ts` holds the one canonical helper, `StaleSync`.
 
 1. **Register before the initial fetch.** Call `pb.registerRealtimeSync(sync, collections)` in the
-   constructor, then issue the first refresh.
+   constructor, then issue the first refresh without waiting for the live connection, which can be slow
+   or blocked. The [recheck](#recheck) covers what changes before the server confirms it.
 2. **Name every collection that can change the snapshot.** Any event on them marks the store stale and
    schedules the refetch on the shared 200ms trailing debounce, so bursts coalesce. Views emit no events;
    name their base collection. Include `accountShares` when access to an account decides which rows are
@@ -88,9 +89,11 @@ stale and retries on its own backoff (first at ~1s, doubling, capped at 30s, pau
 hidden). The registry's triggers only make convergence _faster_; none of them is load-bearing for
 correctness.
 
-- **`PB_CONNECT` → mark every registered store stale and retry.** Events are never replayed, so every new
-  connection means something may have been missed. That includes the first: a store loads without waiting
-  for the server to start sending events.
+- **`PB_CONNECT` → [recheck](#recheck) every registered store**, on the first connection and every later
+  one. PocketBase drops a connection that has been quiet for 5 minutes, so an idle tab goes through this
+  all day.
+- **A subscription added later is confirmed → recheck that store.** Joining a collection the server
+  already sends events for leaves no gap and skips it.
 - **Saved session changes → the SDK replaces the connection.** Every renewal, login and logout does
   this, and the SDK gives up if that one attempt fails. `connectRealtime` joins the attempt and retries
   every 2 seconds while anyone is signed in.
@@ -116,6 +119,20 @@ injects the very signal whose absence is the real-world failure. A genuine offli
 so exercises the SDK path as well. Both cases are covered in `e2e/shared-records.test.ts`.
 `e2e/realtime-foreground.test.ts` covers missed events with no disconnect or failed refetch, so
 foreground and online recovery cannot rely on stores already being marked stale.
+
+### Recheck
+
+Events are never replayed, so a store that loaded before the server started sending them may have
+missed a change. Every API response carries `X-Canutin-Revision`, a value the server replaces on each
+record write (`pocketbase/revision.go`). A sync keeps the last value seen _before_ its refresh started
+and, once events flow, compares it with a new `health.check`. The same value proves nothing was missed,
+so the data that is loaded, or still loading, stands. A different or absent value, a failed refresh or a
+new calendar day refetches.
+
+The proof holds only for an answer requested after the confirmation, which is why
+`PocketBaseContext.recheck` drops a probe already in flight. The revision covers the whole server:
+another user's write costs a refetch, never a missed change. Other specs write to the same server too,
+so a test that expects no refetch pins the header, as `e2e/realtime-foreground.test.ts` does.
 
 ## Server-side debouncing (Go hooks)
 

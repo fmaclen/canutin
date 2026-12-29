@@ -1,4 +1,5 @@
 import { logError } from '$lib/logger';
+import { REVISION_HEADER } from '$lib/pocketbase.svelte';
 
 import type { LayoutLoad } from './$types';
 
@@ -33,10 +34,11 @@ export const load = (async ({ fetch }) => {
 				plausibleDomain: config.plausibleDomain,
 				plausibleScriptUrl: config.plausibleScriptUrl,
 				setupReady: config.setupReady
-			}
+			},
+			revision: response.headers.get(REVISION_HEADER)
 		};
 	} catch (error) {
 		logError('layout', 'load_config', error);
-		return { config: null };
+		return { config: null, revision: null };
 	}
 }) satisfies LayoutLoad;

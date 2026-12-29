@@ -20,6 +20,7 @@ import {
 	seedAsset,
 	seedAssetBalance,
 	seedAssetShare,
+	seedTransaction,
 	seedUser
 } from './pocketbase.helpers';
 
@@ -349,6 +350,19 @@ test('changes made while live updates are still connecting are not missed', asyn
 		value: 800
 	});
 	const honorinePB = await getUserPB(honorine.email);
+	const baptiste = await seedUser('baptiste');
+	const sharedAccount = await seedAccount({
+		name: 'Shared rent',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Checking',
+		owner: baptiste.id
+	});
+	await seedAccountBalance({
+		account: sharedAccount.id,
+		owner: baptiste.id,
+		asOf: new Date().toISOString(),
+		value: 3000
+	});
 
 	// The connection opens, but the server only starts sending events once it gets this request
 	let release = () => {};
@@ -365,10 +379,179 @@ test('changes made while live updates are still connecting are not missed', asyn
 	await expect(netWorth).toContainText('$800');
 
 	await honorinePB.collection('accountBalances').update(balance.id, { value: 950 });
+	await seedAccountShare({
+		account: sharedAccount.id,
+		recipient: honorine.id,
+		recipientEmail: honorine.email,
+		grantedBy: baptiste.id,
+		accessRole: 'VIEWER',
+		perspective: 'NORMAL',
+		includeInNetWorth: true
+	});
 	await expect(netWorth).toContainText('$800');
 
 	release();
-	await expect(netWorth).toContainText('$950');
+	await expect(netWorth).toContainText('$3,950');
+});
+
+test('an earlier answer from the server cannot hide a change made while connecting', async ({
+	page
+}) => {
+	const clothilde = await seedUser('clothilde');
+	const asset = await seedAsset({
+		name: 'Grand piano',
+		balanceGroup: AssetsBalanceGroupOptions.OTHER,
+		balanceType: 'Other asset',
+		owner: clothilde.id
+	});
+	const balance = await seedAssetBalance({
+		asset: asset.id,
+		owner: clothilde.id,
+		asOf: new Date().toISOString(),
+		marketValue: 5000
+	});
+	const clothildePB = await getUserPB(clothilde.email);
+
+	// Failing one store's first load makes it ask whether the server is reachable
+	let hasFailed = false;
+	await page.route('**/api/collections/accounts/records**', async (route) => {
+		if (hasFailed) return route.continue();
+		hasFailed = true;
+		await route.fulfill({ status: 500, json: {} });
+	});
+	// That question is answered before the change, but the answer only arrives after it
+	let markAnswered = () => {};
+	const answered = new Promise<void>((resolve) => (markAnswered = resolve));
+	let releaseAnswer = () => {};
+	const answerGate = new Promise<void>((resolve) => (releaseAnswer = resolve));
+	let isFirstAnswer = true;
+	await page.route('**/api/health', async (route) => {
+		if (!isFirstAnswer) return route.continue();
+		isFirstAnswer = false;
+		const response = await route.fetch();
+		markAnswered();
+		await answerGate;
+		await route.fulfill({ response });
+	});
+	let connect = () => {};
+	const connectGate = new Promise<void>((resolve) => (connect = resolve));
+	await page.route('**/api/realtime', async (route) => {
+		if (route.request().method() === 'POST') await connectGate;
+		await route.continue();
+	});
+
+	await page.goto('/');
+	await signIn(page, clothilde.email);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$5,000');
+	await answered;
+	await clothildePB.collection('assetBalances').update(balance.id, { marketValue: 6500 });
+	await expect(netWorth).toContainText('$5,000');
+
+	// The early answer is still on its way here, so only a fresh one can reveal the change
+	connect();
+	await expect(netWorth).toContainText('$6,500');
+	releaseAnswer();
+	await expect(netWorth).toContainText('$6,500');
+});
+
+test('connecting and reconnecting load nothing again when nothing changed', async ({ page }) => {
+	const ottoline = await seedUser('ottoline');
+	const account = await seedAccount({
+		name: 'Garden fund',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Savings',
+		owner: ottoline.id
+	});
+	const balance = await seedAccountBalance({
+		account: account.id,
+		owner: ottoline.id,
+		asOf: new Date().toISOString(),
+		value: 300
+	});
+	const ottolinePB = await getUserPB(ottoline.email);
+
+	// Other tests write to this server all the time, so have it report that nothing changed
+	let balanceLoads = 0;
+	await page.route('**/api/**', async (route) => {
+		const { pathname } = new URL(route.request().url());
+		if (pathname === '/api/realtime') return route.continue();
+		if (pathname.includes('latestAccountBalances')) balanceLoads++;
+		const response = await route.fetch();
+		await route.fulfill({
+			response,
+			headers: { ...response.headers(), 'x-canutin-revision': 'unchanged' }
+		});
+	});
+	const checked = () =>
+		page.waitForResponse((response) => new URL(response.url()).pathname === '/api/health');
+
+	await captureRenewalTimer(page);
+	await page.goto('/');
+	await Promise.all([checked(), signIn(page, ottoline.email)]);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$300');
+
+	// An event still loads the change. Its load is the second one, so connecting added none.
+	await ottolinePB.collection('accountBalances').update(balance.id, { value: 450 });
+	await expect(netWorth).toContainText('$450');
+	expect(balanceLoads).toBe(2);
+
+	// Renewing the session replaces the live connection
+	await Promise.all([checked(), renewSession(page)]);
+	await ottolinePB.collection('accountBalances').update(balance.id, { value: 575 });
+	await expect(netWorth).toContainText('$575');
+	expect(balanceLoads).toBe(3);
+});
+
+test('changes made while a page is still subscribing are not missed', async ({ page }) => {
+	const eugenie = await seedUser('eugenie');
+	const account = await seedAccount({
+		name: 'Groceries card',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Checking',
+		owner: eugenie.id
+	});
+	await seedTransaction({
+		account: account.id,
+		owner: eugenie.id,
+		date: new Date().toISOString(),
+		description: 'Corner bakery',
+		value: -12
+	});
+
+	// Settings watches no transactions, so opening the list from there is what subscribes to them
+	await page.goto('/');
+	await signIn(page, eugenie.email);
+	await goToPageViaSidebar(page, 'Settings');
+	await expect(page.getByText('Interface', { exact: true })).toBeVisible();
+	let release = () => {};
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route('**/api/realtime', async (route) => {
+		if ((route.request().postData() ?? '').includes('transactions/*')) await gate;
+		await route.continue();
+	});
+	const transactionsLink = page.getByRole('link', { name: 'Transactions', exact: true });
+	if (!(await transactionsLink.isVisible())) {
+		await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
+		await expect(transactionsLink).toBeVisible();
+	}
+	await transactionsLink.click();
+	await expect(page.getByText('Corner bakery')).toBeVisible();
+
+	await seedTransaction({
+		account: account.id,
+		owner: eugenie.id,
+		date: new Date().toISOString(),
+		description: 'Hardware store',
+		value: -34
+	});
+	await expect(page.getByText('Hardware store')).not.toBeVisible();
+
+	release();
+	await expect(page.getByText('Hardware store')).toBeVisible();
 });
 
 test('live updates keep working after changing language', async ({ page }) => {

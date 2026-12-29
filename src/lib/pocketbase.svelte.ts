@@ -17,13 +17,21 @@ enum ToastId {
 }
 
 const REALTIME_RETRY_MS = 2000;
+// Changes whenever a record does (see pocketbase/revision.go)
+export const REVISION_HEADER = 'X-Canutin-Revision';
+
+type Subscription = {
+	collection: keyof CollectionResponses;
+	isConfirmed: boolean;
+	unsubscribe: () => void;
+};
 
 export class PocketBaseContext {
 	authedClient: TypedPocketBase;
 
-	private _syncs = new SvelteMap<StaleSync, Array<() => void>>();
+	private _syncs = new SvelteMap<StaleSync, Subscription[]>();
 	private _realtimeRetry: ReturnType<typeof setTimeout> | undefined;
-	private _probe: Promise<boolean> | null = null;
+	private _probe: Promise<{ revision: string | null } | null> | null = null;
 	// Fires on the two browser signals that a dead connection may be usable again: the network
 	// coming back, and the tab becoming visible after a sleep/wake or a backgrounded stretch. While
 	// hidden it does nothing - whatever is stale stays stale, and the tab converges the moment it is
@@ -38,11 +46,13 @@ export class PocketBaseContext {
 		}
 	};
 
-	constructor() {
+	// `revision` is the data revision from the last response, null when the server sent none
+	constructor(public revision: string | null) {
 		this.authedClient = new PocketBase('/');
 		// The SDK acts on every response, however late: a renewal saves its session and a 401 clears
 		// the current one, even after a logout or a login as someone else, in this tab or another.
 		this.authedClient.afterSend = (response: Response, data: unknown, options?: SendOptions) => {
+			this.revision = response.headers.get(REVISION_HEADER);
 			const token = options?.headers?.Authorization;
 			if (!token) return data;
 			const { record, token: currentToken } = this.authedClient.authStore;
@@ -64,8 +74,8 @@ export class PocketBaseContext {
 	}
 
 	// Keeps a store current until it is unregistered: any change to these collections marks it stale,
-	// and so does every new connection, because events are never replayed. That includes the first one,
-	// as a store loads without waiting for the server to start sending events.
+	// and it is rechecked whenever the server starts sending their events, because events are never
+	// replayed. That includes the first time, as a store loads without waiting for it.
 	//
 	// EventSource has no liveness detection, so an offline network or a slept laptop routinely leaves
 	// the socket in an OPEN state that never errors. The browser's `online` and `visibilitychange`
@@ -82,25 +92,48 @@ export class PocketBaseContext {
 
 	unregisterRealtimeSync(sync: StaleSync) {
 		sync.cancel();
-		for (const unsubscribe of this._syncs.get(sync) ?? []) unsubscribe();
+		for (const { unsubscribe } of this._syncs.get(sync) ?? []) unsubscribe();
 		this._syncs.delete(sync);
+	}
+
+	private recheck(syncs: Iterable<StaleSync>) {
+		// A probe already on its way may have been answered before the events started
+		this._probe = null;
+		for (const sync of syncs) sync.recheck();
 	}
 
 	// Removes only its own listener: when the app is rebuilt for the next user, their stores are
 	// already watching the same collections by the time the previous ones go away.
 	private subscribe(collection: keyof CollectionResponses, sync: StaleSync) {
 		let isActive = true;
-		const subscription = this.authedClient.collection(collection).subscribe('*', () => {
+		// Joining a collection the server already sends events for leaves no gap to check
+		const isAlreadySent =
+			this.authedClient.realtime.isConnected &&
+			[...this._syncs.values()]
+				.flat()
+				.some((other) => other.collection === collection && other.isConfirmed);
+		const request = this.authedClient.collection(collection).subscribe('*', () => {
 			if (isActive) sync.invalidate();
 		});
-		subscription.catch((error) => {
-			if (isActive) this.handleSubscriptionError(error, 'realtime', `subscribe_${collection}`);
-		});
-		return () => {
-			isActive = false;
-			// A failed subscription was reported above and has nothing to remove
-			subscription.then((unsubscribe) => unsubscribe()).catch(() => {});
+		const subscription: Subscription = {
+			collection,
+			isConfirmed: false,
+			unsubscribe: () => {
+				isActive = false;
+				// A failed subscription was reported below and has nothing to remove
+				request.then((unsubscribe) => unsubscribe()).catch(() => {});
+			}
 		};
+		request.then(
+			() => {
+				subscription.isConfirmed = true;
+				if (isActive && !isAlreadySent) this.recheck([sync]);
+			},
+			(error) => {
+				if (isActive) this.handleSubscriptionError(error, 'realtime', `subscribe_${collection}`);
+			}
+		);
+		return subscription;
 	}
 
 	// The SDK reconnects whenever the saved session changes, renewals included, and gives up if that
@@ -116,12 +149,7 @@ export class PocketBaseContext {
 		Promise.all([
 			// Replaces the listener left by a failed attempt
 			realtime.unsubscribe('PB_CONNECT'),
-			realtime.subscribe('PB_CONNECT', () => {
-				for (const sync of this._syncs.keys()) {
-					sync.markStale();
-					sync.retryNow();
-				}
-			})
+			realtime.subscribe('PB_CONNECT', () => this.recheck(this._syncs.keys()))
 		]).catch((error) => {
 			logError('pocketbase', 'realtime_connect', error);
 			clearTimeout(this._realtimeRetry);
@@ -144,18 +172,22 @@ export class PocketBaseContext {
 	// and a slept laptop's socket lies about being open, so a retry round asks this first: one small
 	// request answers for every store, instead of a dozen doomed refetches per tick. It is a gate the
 	// retries await, not a latch - marking a store stale is idempotent and the flag outlives any
-	// round, so a trigger landing mid-round is coalesced rather than dropped.
+	// round, so a trigger landing mid-round is coalesced rather than dropped. Resolves to null when the
+	// backend is out of reach.
 	probeBackend() {
-		this._probe ??= this.authedClient.health
+		if (this._probe) return this._probe;
+		const probe = this.authedClient.health
 			.check({ requestKey: null })
 			.then(
-				() => true,
-				() => false
+				// afterSend has just recorded the revision this answer carried
+				() => ({ revision: this.revision }),
+				() => null
 			)
 			.finally(() => {
-				this._probe = null;
+				if (this._probe === probe) this._probe = null;
 			});
-		return this._probe;
+		this._probe = probe;
+		return probe;
 	}
 
 	async findOrCreateLabel(name: string, ownerId: string) {
@@ -198,8 +230,8 @@ export class PocketBaseContext {
 
 const CONTEXT_KEY = 'pocketbase-client';
 
-export function setPocketBaseContext() {
-	const store = new PocketBaseContext();
+export function setPocketBaseContext(revision: string | null) {
+	const store = new PocketBaseContext(revision);
 	setContext(CONTEXT_KEY, store);
 	return store;
 }

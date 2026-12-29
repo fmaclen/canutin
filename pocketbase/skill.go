@@ -73,6 +73,10 @@ System fields present on every record of a regular collection: ` + "`id`" + ` (1
 per-collection tables below. The ` + "`latest*Balances`" + ` views are the exception: their rows carry
 ` + "`id`" + ` but no ` + "`created`" + ` or ` + "`updated`" + `, so sort them by ` + "`asOf`" + ` or ` + "`id`" + ` instead.
 
+Every ` + "`/api/`" + ` response carries an ` + "`X-Canutin-Revision`" + ` header that changes whenever any record on
+the server is created, updated, or deleted. The same value on two responses means nothing changed in
+between, so data already read is still current. Compare it for equality only.
+
 Reading the rule strings below:
 
 - ` + "`@request.auth.id`" + ` is the id of the authenticated caller. A rule like

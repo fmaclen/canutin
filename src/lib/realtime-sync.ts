@@ -1,3 +1,4 @@
+import { isToday } from 'date-fns';
 import { ClientResponseError } from 'pocketbase';
 
 import { browser } from '$app/environment';
@@ -10,11 +11,13 @@ const DEBOUNCE_MS = 200;
 const FIRST_RETRY_MS = 1000;
 const MAX_RETRY_MS = 30000;
 
-// The slice of PocketBaseContext a sync needs: a session check, a shared reachability probe and the
-// deduped connection-error toast. Structural so this module stays free of context imports.
+// The slice of PocketBaseContext a sync needs: a session check, the server's latest known data
+// revision, a shared reachability probe and the deduped connection-error toast. Structural so this
+// module stays free of context imports.
 type SyncClient = {
 	hasSession: () => boolean;
-	probeBackend: () => Promise<boolean>;
+	revision: string | null;
+	probeBackend: () => Promise<{ revision: string | null } | null>;
 	handleConnectionError: (error: unknown, context: string, operation: string) => void;
 };
 
@@ -33,6 +36,10 @@ export class StaleSync {
 	// dropped read the server before the update it is supposed to catch up on.
 	private markCount = 0;
 	private retryDelayMs = FIRST_RETRY_MS;
+	// The server's data revision before the latest refresh started, while that refresh is still good.
+	// If the server reports the same one later, nothing changed in between.
+	private revision: string | null = null;
+	private refreshedAt = new Date();
 
 	constructor(
 		private client: SyncClient,
@@ -62,8 +69,17 @@ export class StaleSync {
 	// The socket dropped: everything the store holds is possibly stale. Marking is idempotent and the
 	// flag outlives any single recovery round, so a signal arriving mid-round can never be lost.
 	markStale() {
+		this.revision = null;
 		this.isStale = true;
 		this.markCount++;
+	}
+
+	// The server just started sending events, and never announces what changed before that. Refetches
+	// unless the server confirms that nothing did.
+	recheck() {
+		this.isStale = true;
+		this.markCount++;
+		this.retryNow();
 	}
 
 	// A "the backend may be reachable again" trigger. Only a store that knows it missed something
@@ -91,6 +107,7 @@ export class StaleSync {
 		this.isStale = false;
 		this.markCount = 0;
 		this.retryDelayMs = FIRST_RETRY_MS;
+		this.revision = null;
 	}
 
 	private schedule(delayMs: number, gated: boolean) {
@@ -115,11 +132,23 @@ export class StaleSync {
 			// One shared health probe gates the whole retry round, so a tick while the backend is
 			// unreachable costs a single small request instead of a doomed refetch per store.
 			const token = this.sequence;
-			const isReachable = await this.client.probeBackend();
+			const marksAtProbe = this.markCount;
+			const answer = await this.client.probeBackend();
 			// The store went away, or a newer refresh took over, while the probe was out
 			if (!this.isCurrent(token)) return;
-			if (!isReachable) {
+			if (!answer) {
 				this.scheduleRetry();
+				return;
+			}
+			// Nothing was missed, so what is loaded, or still loading, stands. Refreshes read date ranges
+			// that move with the calendar, so one from an earlier day is never good enough.
+			if (
+				answer.revision !== null &&
+				answer.revision === this.revision &&
+				this.markCount === marksAtProbe &&
+				isToday(this.refreshedAt)
+			) {
+				this.isStale = false;
 				return;
 			}
 		}
@@ -127,6 +156,8 @@ export class StaleSync {
 		if (!this.client.hasSession()) return;
 		const marksAtStart = this.markCount;
 		const token = ++this.sequence;
+		this.revision = this.client.revision;
+		this.refreshedAt = new Date();
 		try {
 			await this.refresh(token);
 			// A superseded run belongs to the newer run, which will clear or keep the flag itself.
@@ -137,6 +168,7 @@ export class StaleSync {
 		} catch (error) {
 			if (!this.isCurrent(token)) return;
 			this.isStale = true;
+			this.revision = null;
 			this.client.handleConnectionError(error, this.context, this.operation);
 			// Asking again cannot turn a refusal into an answer; the next event or return still will ask
 			if (error instanceof ClientResponseError && error.status === 403) return;
