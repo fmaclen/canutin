@@ -5,7 +5,6 @@
 
 	import { getAccountsContext, type AccountWithBalance } from '$lib/accounts.svelte';
 	import { getAssetsContext, type AssetWithBalance } from '$lib/assets.svelte';
-	import { type TrendSecurityBalance } from '$lib/balance-series';
 	import { formatCurrency } from '$lib/components/currency';
 	import Page from '$lib/components/page.svelte';
 	import { slicePeriodRows, type PeriodKey } from '$lib/components/period-tabs.svelte';
@@ -14,14 +13,20 @@
 	import TimeSeriesChart from '$lib/components/time-series-chart.svelte';
 	import { getExchangeRatesContext } from '$lib/exchange-rates.svelte';
 	import { m } from '$lib/paraglide/messages';
-	import type { AccountBalancesResponse, AssetBalancesResponse } from '$lib/pocketbase.schema';
 	import { getPocketBaseContext } from '$lib/pocketbase.svelte';
 	import { StaleSync } from '$lib/realtime-sync';
 	import { getSecuritiesContext } from '$lib/securities.svelte';
 
 	import ChartNetWorth from './growth.svelte';
 	import Performance from './performance.svelte';
-	import { buildTrendSources, type TrendMemberRow, type TrendMemberSeries } from './trends';
+	import {
+		buildTrendSources,
+		type AccountHistoryRow,
+		type AssetHistoryRow,
+		type SecurityHistoryRow,
+		type TrendMemberRow,
+		type TrendMemberSeries
+	} from './trends';
 
 	const pb = getPocketBaseContext();
 	const accountsCtx = getAccountsContext();
@@ -30,7 +35,8 @@
 	const fx = getExchangeRatesContext();
 
 	let bootstrapped = $state(false);
-	const isLoading = $derived(!bootstrapped);
+	// Without the rates and the securities' currencies, foreign holdings count at the wrong amount
+	const isLoading = $derived(!bootstrapped || fx.isLoading || !!securitiesCtx?.isLoading);
 
 	// Raw state: the balance collections and derived series are large (thousands of rows),
 	// always replaced wholesale, and never mutated in place - deep proxies would only add
@@ -38,9 +44,9 @@
 	let memberSeries: TrendMemberSeries = $state.raw({ members: [], rows: [] });
 	let rawAccounts: AccountWithBalance[] = $state.raw([]);
 	let rawAssets: AssetWithBalance[] = $state.raw([]);
-	let rawAccountBalances: AccountBalancesResponse[] = $state.raw([]);
-	let rawSecurityBalances: TrendSecurityBalance[] = $state.raw([]);
-	let rawAssetBalances: AssetBalancesResponse[] = $state.raw([]);
+	let rawAccountBalances: AccountHistoryRow[] = $state.raw([]);
+	let rawSecurityBalances: SecurityHistoryRow[] = $state.raw([]);
+	let rawAssetBalances: AssetHistoryRow[] = $state.raw([]);
 
 	const includedAccounts = $derived.by(
 		() =>
@@ -102,41 +108,49 @@
 	}
 
 	// The SDK's getFullList waits for each page before asking for the next, which on a long history is
-	// most of the wait. Four at a time leaves the browser's six connections room for everything else.
-	const PAGE_SIZE = 1000;
-	const PAGES_AT_ONCE = 4;
-	async function listBalances<T>(
-		token: number,
-		collection: string,
-		filter: string,
-		fields: string
-	) {
-		const pages: T[][] = [];
-		let hasMore = true;
-		async function loadPage() {
-			const page = pages.push([]);
-			const { items } = await pb.authedClient.collection(collection).getList<T>(page, PAGE_SIZE, {
+	// most of the wait. The first page says how many there are; `remaining` loads the others.
+	async function startHistory<T>(collection: string, filter: string, fields: string) {
+		const loadPage = (page: number) =>
+			pb.authedClient.collection(collection).getList<T>(page, 1000, {
 				sort: 'id',
 				filter,
 				fields,
-				skipTotal: true,
+				skipTotal: page > 1,
 				requestKey: null
 			});
-			pages[page - 1] = items;
-			if (items.length < PAGE_SIZE) hasMore = false;
-		}
-		// Most histories fit in one page, so the others only start once the first comes back full
-		await loadPage();
-		await Promise.all(
-			Array.from({ length: PAGES_AT_ONCE }, async () => {
-				// A newer refresh, or leaving the page, makes the rest of this one pointless
-				while (hasMore && sync.isCurrent(token)) await loadPage();
+		const { items, totalPages } = await loadPage(1);
+		const pages = [items];
+		return {
+			pages,
+			remaining: Array.from({ length: totalPages - 1 }, (_, index) => async () => {
+				pages[index + 1] = (await loadPage(index + 2)).items;
 			})
-		);
-		return pages.flat();
+		};
 	}
 
-	const sync = new StaleSync(pb, 'trends', 'refresh_balances', (token) => refresh(token));
+	// PocketBase refuses longer filters. Balances that are downloaded without one are left out later,
+	// along with any others whose account or asset does not count.
+	const MAX_FILTER_LENGTH = 3500;
+	function excludeFilter(
+		field: string,
+		entities: Array<{ id: string; participantExcluded: boolean }>
+	) {
+		const filter = entities
+			.filter((entity) => entity.participantExcluded)
+			.map((entity) => `${field}!='${entity.id}'`)
+			.join(' && ');
+		return filter.length > MAX_FILTER_LENGTH ? '' : filter;
+	}
+
+	// Counts the changes heard about, so a download that one of them interrupted can be recognized
+	let changeCount = 0;
+	class TrendsSync extends StaleSync {
+		invalidate() {
+			changeCount++;
+			super.invalidate();
+		}
+	}
+	const sync = new TrendsSync(pb, 'trends', 'refresh_balances', (token) => refresh(token));
 	let lastIncludedSignature = '';
 
 	async function refresh(token: number) {
@@ -145,45 +159,54 @@
 		// A refresh that fails does not have to give the claim back: the sync keeps the page stale and
 		// its retry re-reads `includedSignature`, so recovery never depends on this value.
 		lastIncludedSignature = includedSignature;
+		const changesAtStart = changeCount;
 		// The filters name only what is excluded, and the sort is by id, so the server reads each page
 		// straight off the id index. Naming every account or sorting by date makes it gather and sort
 		// the whole history again for each page. Balances that tie on date keep this id order below.
-		const accountFilter = (accountsCtx?.accounts ?? [])
-			.filter((account) => account.participantExcluded)
-			.map((account) => `account!='${account.id}'`)
-			.join(' && ');
-		const assetFilter = (assetsCtx?.assets ?? [])
-			.filter((asset) => asset.participantExcluded)
-			.map((asset) => `asset!='${asset.id}'`)
-			.join(' && ');
-		const [accountBalances, securityBalances, assetBalances] = await Promise.all([
-			listBalances<AccountBalancesResponse>(
-				token,
+		const accountFilter = excludeFilter('account', accountsCtx?.accounts ?? []);
+		const assetFilter = excludeFilter('asset', assetsCtx?.assets ?? []);
+		const [accountHistory, securityHistory, assetHistory] = await Promise.all([
+			startHistory<AccountHistoryRow>(
 				'accountBalances',
 				accountFilter,
 				'account,value,asOf,created'
 			),
-			listBalances<TrendSecurityBalance>(
-				token,
+			startHistory<SecurityHistoryRow>(
 				'securityBalances',
 				accountFilter,
 				'account,security,value,quantity,asOf,created'
 			),
-			listBalances<AssetBalancesResponse>(
-				token,
-				'assetBalances',
-				assetFilter,
-				'asset,marketValue,asOf,created'
-			)
+			startHistory<AssetHistoryRow>('assetBalances', assetFilter, 'asset,marketValue,asOf,created')
 		]);
+		// Four at a time leaves the browser's six connections room for everything else
+		const remaining = [accountHistory, securityHistory, assetHistory].flatMap(
+			(history) => history.remaining
+		);
+		await Promise.all(
+			Array.from({ length: 4 }, async () => {
+				// A newer refresh, or leaving the page, makes the rest of this one pointless
+				while (remaining.length && sync.isCurrent(token)) {
+					try {
+						await remaining.shift()!();
+					} catch (error) {
+						// The refresh has failed, so the other three stop too
+						remaining.length = 0;
+						throw error;
+					}
+				}
+			})
+		);
 
 		if (!sync.isCurrent(token)) return;
+		// A balance added or deleted between two pages moves the rest along, so one can be missed. The
+		// change has already scheduled another refresh, which will have them all.
+		if (changeCount !== changesAtStart) return;
 
 		rawAccounts = Array.from(includedAccounts.values());
 		rawAssets = Array.from(includedAssets.values());
-		rawAccountBalances = accountBalances.sort(compareBalances);
-		rawSecurityBalances = securityBalances.sort(compareBalances);
-		rawAssetBalances = assetBalances.sort(compareBalances);
+		rawAccountBalances = accountHistory.pages.flat().sort(compareBalances);
+		rawSecurityBalances = securityHistory.pages.flat().sort(compareBalances);
+		rawAssetBalances = assetHistory.pages.flat().sort(compareBalances);
 		// Only a committed refresh clears the loading state: a failed bootstrap must not render empty
 		// charts as if they were the answer while the sync is still retrying.
 		bootstrapped = true;
@@ -241,11 +264,16 @@
 	});
 	// Anchors every chart's MAX window at the earliest balance instead of the base range start,
 	// so MAX never pads a zero lead-in when history is shorter than five years
-	const maxStart = $derived(
+	const maxStartTime = $derived(
 		sources.length
-			? startOfDay(new UTCDate(Math.min(...sources.map((source) => source.steps[0].time))))
+			? startOfDay(
+					new UTCDate(Math.min(...sources.map((source) => source.steps[0].time)))
+				).getTime()
 			: null
 	);
+	// Kept apart so a refresh that leaves the start alone hands the charts the same date, not an equal
+	// one they would all redraw for
+	const maxStart = $derived(maxStartTime === null ? null : new UTCDate(maxStartTime));
 </script>
 
 <Page pageTitle={m.trends_page_title()}>

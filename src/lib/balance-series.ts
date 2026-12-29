@@ -15,7 +15,7 @@ export type TrendSecurityValueState = {
 	soldOut: boolean;
 };
 
-export function latestIndexBeforeOrEqual<T extends { asOf: string }>(
+function latestIndexBeforeOrEqual<T extends { asOf: string }>(
 	entries: T[],
 	targetDate: Date,
 	startIndex: number

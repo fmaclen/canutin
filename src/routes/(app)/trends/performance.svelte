@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { UTCDate } from '@date-fns/utc';
-	import { endOfDay, startOfYear, sub } from 'date-fns';
+	import { endOfDay, startOfDay, startOfYear, sub } from 'date-fns';
 
 	import { formatCurrency } from '$lib/components/currency';
 	import Empty from '$lib/components/empty.svelte';
@@ -11,7 +11,7 @@
 	import { m } from '$lib/paraglide/messages';
 	import type { AccountsResponse, AssetsResponse } from '$lib/pocketbase.schema';
 
-	import { createTrendWalker, type TrendGroupKey as GroupKey, type TrendSource } from './trends';
+	import { createTrendReader, type TrendGroupKey as GroupKey, type TrendSource } from './trends';
 
 	let {
 		isLoading,
@@ -27,51 +27,10 @@
 
 	const isEmpty = $derived(!rawAccounts.length && !rawAssets.length);
 
-	// NOTE: trends hides the converted-amount indicator (page-scoped FX rule), so only the
-	// unconvertible warning is tracked per group; the converted values themselves are unchanged.
-	type FxFlags = { isUnconverted: boolean };
-
-	function freshTotals() {
-		return {
-			net: 0,
-			cash: 0,
-			debt: 0,
-			investment: 0,
-			other: 0,
-			fx: {
-				net: { isUnconverted: false },
-				cash: { isUnconverted: false },
-				debt: { isUnconverted: false },
-				investment: { isUnconverted: false },
-				other: { isUnconverted: false }
-			}
-		};
-	}
-
-	// Returns a function giving the totals at a moment. Call it with ascending dates.
+	// Returns a function giving the totals at a moment. Call it with ascending times.
 	function createTotalsReader() {
-		const visitSources = createTrendWalker(sources);
-		return (date: Date) => {
-			const totals = freshTotals();
-			visitSources(
-				date.getTime(),
-				date.getTime(),
-				endOfDay(new UTCDate(date)).getTime(),
-				(source, value, isUnconverted) => {
-					for (const key of [source.group, 'net'] as const) {
-						if (isUnconverted) totals.fx[key].isUnconverted = true;
-						else totals[key] += value;
-					}
-				}
-			);
-			return totals;
-		};
-	}
-
-	function combineFx(a: FxFlags, b: FxFlags) {
-		return {
-			isUnconverted: a.isUnconverted || b.isUnconverted
-		};
+		const readTrends = createTrendReader(sources);
+		return (time: number) => readTrends(time, time, endOfDay(new UTCDate(time)).getTime()).totals;
 	}
 
 	type PeriodOffset = {
@@ -114,123 +73,80 @@
 	};
 
 	const table = $derived.by(() => {
-		const END_OF_TIME = new Date('9999-12-31T23:59:59.999Z');
-		const now = END_OF_TIME;
-
-		const boundedPeriods = periods.filter((periodDef) => !periodDef.offset.max);
-		const anchorDates = boundedPeriods.map((periodDef) => {
-			if (periodDef.offset.ytd) return endOfDay(startOfYear(new UTCDate()));
-			const anchorDate = sub(new UTCDate(), periodDef.offset);
-			return endOfDay(anchorDate);
-		});
-		// Anchors are not in date order (year to date can fall on either side of six months)
+		const END_OF_TIME = new Date('9999-12-31T23:59:59.999Z').getTime();
 		const totalsAt = createTotalsReader();
-		const totalsByTime = new Map(
-			[...anchorDates, now]
-				.toSorted((a, b) => a.getTime() - b.getTime())
-				.map((date) => [date.getTime(), totalsAt(date)] as const)
+		// Year to date can fall on either side of six months, so the anchors are sorted first
+		const totalsByPeriod = new Map(
+			periods
+				.filter((period) => !period.offset.max)
+				.map((period) => {
+					const anchor = period.offset.ytd
+						? startOfYear(new UTCDate())
+						: sub(new UTCDate(), period.offset);
+					return [period.key, endOfDay(anchor).getTime()] as const;
+				})
+				.sort(([, a], [, b]) => a - b)
+				.map(([key, time]) => [key, totalsAt(time)] as const)
 		);
-		const totals = anchorDates.map((date) => totalsByTime.get(date.getTime())!);
-		const current = totalsByTime.get(now.getTime())!;
+		const current = totalsAt(END_OF_TIME);
 
-		// MAX compares each group with its first value that is not zero, so the walk stops as soon as
-		// every group has one
+		// MAX compares each group with its first total that is not zero. The search skips to the first
+		// day with an amount to add, and stops as soon as every group has its total.
 		const uniqueAscendingTimes = Array.from(
 			new Set(sources.flatMap((source) => source.steps.map((step) => step.time)))
 		).sort((a, b) => a - b);
 		const baselineTotalsAt = createTotalsReader();
-		const baseline = freshTotals();
-		// Only net and the groups in use have a value to wait for
-		let pendingKeys: GroupKey[] = ['net', ...new Set(sources.map((source) => source.group))];
+		// All zeros, which is where a group that never has a value stays
+		const baseline = createTrendReader([])(0, 0, 0).totals;
+		let pending = (['net', 'cash', 'debt', 'investment', 'other'] as const).map((key) => ({
+			key,
+			start: Math.min(
+				...sources
+					.filter((source) => key === 'net' || source.group === key)
+					.map((source) => {
+						const first = source.steps.find((step) => step.value && !step.isUnconverted);
+						// A position counts for the whole of its day
+						return first ? startOfDay(new UTCDate(first.time)).getTime() : Number.POSITIVE_INFINITY;
+					})
+			)
+		}));
 		for (const time of uniqueAscendingTimes) {
-			const row = baselineTotalsAt(new Date(time));
-			pendingKeys = pendingKeys.filter((key) => {
+			if (pending.every(({ start }) => time < start)) continue;
+			const row = baselineTotalsAt(time);
+			pending = pending.filter(({ key }) => {
 				if (row[key] === 0) return true;
 				baseline[key] = row[key];
-				baseline.fx[key] = row.fx[key];
+				baseline.isUnconverted[key] = row.isUnconverted[key];
 				return false;
 			});
-			if (!pendingKeys.length) break;
+			if (!pending.length) break;
 		}
 
-		let boundedColumnIndex = 0;
-		const columns = periods.map((periodDef) => {
-			if (periodDef.offset.max) {
+		const columns = periods.map((period) => {
+			// Only MAX has no anchor date
+			const previous = totalsByPeriod.get(period.key) ?? baseline;
+			function compare(group: GroupKey) {
 				return {
-					key: periodDef.key,
-					label: periodDef.label,
-					values: {
-						net: {
-							pct: percentChange(current.net, baseline.net),
-							cur: current.net,
-							prev: baseline.net,
-							fx: combineFx(current.fx.net, baseline.fx.net)
-						},
-						cash: {
-							pct: percentChange(current.cash, baseline.cash),
-							cur: current.cash,
-							prev: baseline.cash,
-							fx: combineFx(current.fx.cash, baseline.fx.cash)
-						},
-						debt: {
-							pct: percentChangeDebtMagnitude(current.debt, baseline.debt),
-							cur: current.debt,
-							prev: baseline.debt,
-							fx: combineFx(current.fx.debt, baseline.fx.debt)
-						},
-						investment: {
-							pct: percentChange(current.investment, baseline.investment),
-							cur: current.investment,
-							prev: baseline.investment,
-							fx: combineFx(current.fx.investment, baseline.fx.investment)
-						},
-						other: {
-							pct: percentChange(current.other, baseline.other),
-							cur: current.other,
-							prev: baseline.other,
-							fx: combineFx(current.fx.other, baseline.fx.other)
-						}
-					}
+					pct:
+						group === 'debt'
+							? percentChangeDebtMagnitude(current.debt, previous.debt)
+							: percentChange(current[group], previous[group]),
+					cur: current[group],
+					prev: previous[group],
+					// NOTE: trends hides the converted-amount indicator (page-scoped FX rule), so only the
+					// unconvertible warning is shown; the converted values themselves are unchanged.
+					isUnconverted: current.isUnconverted[group] || previous.isUnconverted[group]
 				};
 			}
-
-			const previousTotals = totals[boundedColumnIndex];
-			boundedColumnIndex++;
-
 			return {
-				key: periodDef.key,
-				label: periodDef.label,
+				key: period.key,
+				label: period.label,
 				values: {
-					net: {
-						pct: percentChange(current.net, previousTotals.net),
-						cur: current.net,
-						prev: previousTotals.net,
-						fx: combineFx(current.fx.net, previousTotals.fx.net)
-					},
-					cash: {
-						pct: percentChange(current.cash, previousTotals.cash),
-						cur: current.cash,
-						prev: previousTotals.cash,
-						fx: combineFx(current.fx.cash, previousTotals.fx.cash)
-					},
-					debt: {
-						pct: percentChangeDebtMagnitude(current.debt, previousTotals.debt),
-						cur: current.debt,
-						prev: previousTotals.debt,
-						fx: combineFx(current.fx.debt, previousTotals.fx.debt)
-					},
-					investment: {
-						pct: percentChange(current.investment, previousTotals.investment),
-						cur: current.investment,
-						prev: previousTotals.investment,
-						fx: combineFx(current.fx.investment, previousTotals.fx.investment)
-					},
-					other: {
-						pct: percentChange(current.other, previousTotals.other),
-						cur: current.other,
-						prev: previousTotals.other,
-						fx: combineFx(current.fx.other, previousTotals.fx.other)
-					}
+					net: compare('net'),
+					cash: compare('cash'),
+					debt: compare('debt'),
+					investment: compare('investment'),
+					other: compare('other')
 				}
 			};
 		});
@@ -265,10 +181,10 @@
 	}
 </script>
 
-{#snippet pctCell(pct: number | null, prev: number, cur: number, flags: FxFlags)}
+{#snippet pctCell(pct: number | null, prev: number, cur: number, isUnconverted: boolean)}
 	{#if pct === null}
 		<span class="text-muted-foreground">~</span>
-	{:else if flags.isUnconverted}
+	{:else if isUnconverted}
 		<Tooltip.Root>
 			<Tooltip.Trigger
 				class="border-border text-muted-foreground inline-block border-b border-dashed leading-none hover:border-current"
@@ -304,8 +220,13 @@
 	{/if}
 {/snippet}
 
-{#snippet allocationCell(pct: number, currentValue: number, flags: FxFlags, tooltipClass: string)}
-	{#if flags.isUnconverted}
+{#snippet allocationCell(
+	pct: number,
+	currentValue: number,
+	isUnconverted: boolean,
+	tooltipClass: string
+)}
+	{#if isUnconverted}
 		<Tooltip.Root>
 			<Tooltip.Trigger
 				class="border-border text-muted-foreground inline-block border-b border-dashed leading-none hover:border-current"
@@ -362,7 +283,7 @@
 										c.values.net.pct,
 										c.values.net.prev,
 										c.values.net.cur,
-										c.values.net.fx
+										c.values.net.isUnconverted
 									)}
 								</Table.Cell>
 							{/each}
@@ -370,7 +291,7 @@
 								{@render allocationCell(
 									table.allocation.net,
 									table.current.net,
-									table.current.fx.net,
+									table.current.isUnconverted.net,
 									'text-sm'
 								)}
 							</Table.Cell>
@@ -385,7 +306,7 @@
 										c.values.cash.pct,
 										c.values.cash.prev,
 										c.values.cash.cur,
-										c.values.cash.fx
+										c.values.cash.isUnconverted
 									)}
 								</Table.Cell>
 							{/each}
@@ -393,7 +314,7 @@
 								{@render allocationCell(
 									table.allocation.cash,
 									table.current.cash,
-									table.current.fx.cash,
+									table.current.isUnconverted.cash,
 									'text-sm'
 								)}
 							</Table.Cell>
@@ -408,7 +329,7 @@
 										c.values.debt.pct,
 										c.values.debt.prev,
 										c.values.debt.cur,
-										c.values.debt.fx
+										c.values.debt.isUnconverted
 									)}
 								</Table.Cell>
 							{/each}
@@ -416,7 +337,7 @@
 								{@render allocationCell(
 									table.allocation.debt,
 									table.current.debt,
-									table.current.fx.debt,
+									table.current.isUnconverted.debt,
 									'font-normal'
 								)}
 							</Table.Cell>
@@ -432,7 +353,7 @@
 										c.values.investment.pct,
 										c.values.investment.prev,
 										c.values.investment.cur,
-										c.values.investment.fx
+										c.values.investment.isUnconverted
 									)}
 								</Table.Cell>
 							{/each}
@@ -440,7 +361,7 @@
 								{@render allocationCell(
 									table.allocation.investment,
 									table.current.investment,
-									table.current.fx.investment,
+									table.current.isUnconverted.investment,
 									'font-normal'
 								)}
 							</Table.Cell>
@@ -455,7 +376,7 @@
 										c.values.other.pct,
 										c.values.other.prev,
 										c.values.other.cur,
-										c.values.other.fx
+										c.values.other.isUnconverted
 									)}
 								</Table.Cell>
 							{/each}
@@ -463,7 +384,7 @@
 								{@render allocationCell(
 									table.allocation.other,
 									table.current.other,
-									table.current.fx.other,
+									table.current.isUnconverted.other,
 									'font-normal'
 								)}
 							</Table.Cell>

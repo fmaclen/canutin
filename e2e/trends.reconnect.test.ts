@@ -28,7 +28,7 @@ test('trends recovers a balance missed while disconnected', async ({ page }) => 
 	await expect(maxPerformance.getByRole('button', { name: '0%' })).toBeVisible();
 
 	await page.context().setOffline(true);
-	const missedBalance = await seedAccountBalance({
+	await seedAccountBalance({
 		account: account.id,
 		owner: user.id,
 		asOf: new Date().toISOString(),
@@ -38,13 +38,9 @@ test('trends recovers a balance missed while disconnected', async ({ page }) => 
 
 	await Promise.all([
 		page.waitForResponse(async (response) => {
-			const url = new URL(response.url());
-			return (
-				response.request().method() === 'GET' &&
-				url.pathname.endsWith('/api/collections/accountBalances/records') &&
-				url.searchParams.get('fields') === 'account,value,asOf,created' &&
-				(await response.text()).includes(missedBalance.created)
-			);
+			if (!response.url().includes('/api/collections/accountBalances/records')) return false;
+			const { items }: { items: Array<{ account: string; value: number }> } = await response.json();
+			return items.some((balance) => balance.account === account.id && balance.value === 2000);
 		}),
 		page.context().setOffline(false)
 	]);

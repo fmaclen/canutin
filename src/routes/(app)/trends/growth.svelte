@@ -9,7 +9,7 @@
 	import type { AccountsResponse, AssetsResponse } from '$lib/pocketbase.schema';
 
 	import {
-		createTrendWalker,
+		createTrendReader,
 		trendGroupByBalanceGroup,
 		type TrendSeriesRow as Row,
 		type TrendMemberSeries,
@@ -53,36 +53,12 @@
 
 		const datePoints = eachDayOfInterval({ start: new UTCDate(start), end: new UTCDate(now) });
 
-		// Per-entity daily values for the group charts, keyed by account/asset id. Days without a
-		// contribution stay null so a windowed slice can tell "no data in this window" (member
-		// dropped) apart from a contributed zero.
-		const memberValues: Record<string, Array<number | null>> = {};
-		function addMemberValue(id: string, pointIndex: number, value: number) {
-			const values = (memberValues[id] ??= new Array<number | null>(datePoints.length).fill(null));
-			values[pointIndex] = (values[pointIndex] ?? 0) + value;
-		}
-
-		const visitSources = createTrendWalker(sources);
-		const rows: Row[] = datePoints.map((date, pointIndex) => {
-			const sums = { cash: 0, debt: 0, investment: 0, other: 0 };
-			const unconverted = { cash: false, debt: false, investment: false, other: false };
+		const readTrends = createTrendReader(sources);
+		const days = datePoints.map((date) => {
 			const dayEnd = endOfDay(new UTCDate(date)).getTime();
-			visitSources(date.getTime(), dayEnd, dayEnd, (source, value, isUnconverted) => {
-				if (isUnconverted) unconverted[source.group] = true;
-				else sums[source.group] += value;
-				// Positions roll up into their owning account's series
-				addMemberValue(source.memberKey, pointIndex, isUnconverted ? 0 : value);
-			});
-			return {
-				date,
-				net: sums.cash + sums.debt + sums.investment + sums.other,
-				...sums,
-				isUnconverted: {
-					net: unconverted.cash || unconverted.debt || unconverted.investment || unconverted.other,
-					...unconverted
-				}
-			};
+			return { date, ...readTrends(date.getTime(), dayEnd, dayEnd) };
 		});
+		const rows: Row[] = days.map(({ date, totals }) => ({ date, ...totals }));
 
 		if (
 			previousSeriesRows.length !== rows.length ||
@@ -105,18 +81,21 @@
 		)
 			seriesRows = rows;
 
+		// Days without a contribution are null so a windowed slice can tell "no data in this window"
+		// (member dropped) apart from a contributed zero
+		const members = [...rawAccounts, ...rawAssets].filter((entity) =>
+			days.some((day) => entity.id in day.members)
+		);
 		const nextMemberSeries: TrendMemberSeries = {
-			members: [...rawAccounts, ...rawAssets]
-				.filter((entity) => entity.id in memberValues)
-				.map((entity) => ({
-					key: entity.id,
-					label: entity.name,
-					group: trendGroupByBalanceGroup[entity.balanceGroup]
-				})),
-			rows: datePoints.map((date, index) => ({
-				date,
+			members: members.map((entity) => ({
+				key: entity.id,
+				label: entity.name,
+				group: trendGroupByBalanceGroup[entity.balanceGroup]
+			})),
+			rows: days.map((day) => ({
+				date: day.date,
 				values: Object.fromEntries(
-					Object.entries(memberValues).map(([id, values]) => [id, values[index]] as const)
+					members.map((entity) => [entity.id, day.members[entity.id] ?? null] as const)
 				)
 			}))
 		};

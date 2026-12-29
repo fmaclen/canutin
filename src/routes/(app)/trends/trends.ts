@@ -9,6 +9,17 @@ import type {
 import { projectSignedValue } from '$lib/sharing';
 import { toNumber } from '$lib/utils';
 
+// The fields each history is downloaded with
+export type AccountHistoryRow = Pick<
+	AccountBalancesResponse,
+	'account' | 'value' | 'asOf' | 'created'
+>;
+export type SecurityHistoryRow = Omit<TrendSecurityBalance, 'id'>;
+export type AssetHistoryRow = Pick<
+	AssetBalancesResponse,
+	'asset' | 'marketValue' | 'asOf' | 'created'
+>;
+
 export type TrendGroupKey = 'net' | 'cash' | 'debt' | 'investment' | 'other';
 export type TrendSeriesRow = {
 	date: Date;
@@ -55,9 +66,9 @@ export function buildTrendSources(
 	accounts: AccountWithBalance[],
 	assets: AssetWithBalance[],
 	securities: SecuritiesResponse[],
-	accountBalances: AccountBalancesResponse[],
-	securityBalances: TrendSecurityBalance[],
-	assetBalances: AssetBalancesResponse[],
+	accountBalances: AccountHistoryRow[],
+	securityBalances: SecurityHistoryRow[],
+	assetBalances: AssetHistoryRow[],
 	convert: (
 		value: number,
 		currency: string,
@@ -151,17 +162,47 @@ export function buildTrendSources(
 	return sources;
 }
 
-// Returns a function that visits what every open source is worth at `time`. Call it with ascending
-// times: it moves forward from where the previous call stopped. Balances count up to `cutoff`, and
-// positions up to `positionCutoff`.
-export function createTrendWalker(sources: TrendSource[]) {
+// Amounts that cancel out rarely add up to exactly zero in floating point: 300.30 - 700.70 + 400.40
+// leaves -5.7e-14, and a change measured against that reads as quadrillions of percent. A sum no
+// larger than the error its own additions can leave is zero. That error is relative to the amounts
+// added, so a balance that is genuinely tiny is kept.
+class Sum {
+	private sum = 0;
+	private size = 0;
+	private count = 0;
+
+	add(amount: number) {
+		this.sum += amount;
+		this.size += Math.abs(amount);
+		this.count++;
+	}
+
+	get total() {
+		return Math.abs(this.sum) <= this.size * this.count * Number.EPSILON ? 0 : this.sum;
+	}
+}
+
+// Returns a function that totals what every open source is worth at `time`, per group and per member.
+// Call it with ascending times: it moves forward from where the previous call stopped. Balances count
+// up to `cutoff`, and positions up to `positionCutoff`.
+export function createTrendReader(sources: TrendSource[]) {
 	const indexes = sources.map(() => -1);
-	return (
-		time: number,
-		cutoff: number,
-		positionCutoff: number,
-		visit: (source: TrendSource, value: number, isUnconverted: boolean) => void
-	) => {
+	return (time: number, cutoff: number, positionCutoff: number) => {
+		const sums: Record<TrendGroupKey, Sum> = {
+			net: new Sum(),
+			cash: new Sum(),
+			debt: new Sum(),
+			investment: new Sum(),
+			other: new Sum()
+		};
+		const isUnconverted: Record<TrendGroupKey, boolean> = {
+			net: false,
+			cash: false,
+			debt: false,
+			investment: false,
+			other: false
+		};
+		const memberSums: Record<string, Sum> = {};
 		for (let i = 0; i < sources.length; i++) {
 			const source = sources[i];
 			const limit = source.isPosition ? positionCutoff : cutoff;
@@ -170,7 +211,28 @@ export function createTrendWalker(sources: TrendSource[]) {
 			indexes[i] = index;
 			if (index < 0 || time >= source.endTime) continue;
 			const step = source.steps[index];
-			if (step.value !== null) visit(source, step.value, step.isUnconverted);
+			if (step.value === null) continue;
+			if (step.isUnconverted) {
+				isUnconverted[source.group] = true;
+				isUnconverted.net = true;
+			} else {
+				sums[source.group].add(step.value);
+				sums.net.add(step.value);
+			}
+			(memberSums[source.memberKey] ??= new Sum()).add(step.isUnconverted ? 0 : step.value);
 		}
+		const members: Record<string, number> = {};
+		for (const key in memberSums) members[key] = memberSums[key].total;
+		return {
+			totals: {
+				net: sums.net.total,
+				cash: sums.cash.total,
+				debt: sums.debt.total,
+				investment: sums.investment.total,
+				other: sums.other.total,
+				isUnconverted
+			},
+			members
+		};
 	};
 }

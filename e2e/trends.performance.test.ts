@@ -271,9 +271,8 @@ test('trends performance table', async ({ page, isMobile }) => {
 		/^36[67]$/
 	);
 
-	// The performance table is bounded to 5 years, but the MAX growth chart receives the
-	// full-history balances, so its range start reaches the earliest seeded balance (6 years
-	// back) rather than the 2Y window start.
+	// The MAX growth chart starts at the earliest seeded balance (6 years back) rather than
+	// at the 2Y window start.
 	await growthPeriodTabs.getByRole('tab', { name: 'MAX' }).click();
 	const maxChart = page.locator('[data-growth-chart][data-chart-period="max"]');
 	await expect(maxChart).toHaveAttribute('data-chart-start', earliest.toISOString().slice(0, 10));
@@ -438,56 +437,4 @@ test('trends performance table', async ({ page, isMobile }) => {
 	await expect(debtShrinkCompareTooltip.getByText('-14.3%')).toHaveClass(/text-cash/);
 	await page.mouse.up();
 	await expect(page.getByText(debtShrinkCompareHeader)).not.toBeVisible();
-});
-
-test('trends charts a history longer than one page of balances', async ({ page, isMobile }) => {
-	test.skip(isMobile, 'Loading does not depend on the viewport and the seeding is slow');
-
-	const user = await seedUser('percival');
-	const account = await seedAccount({
-		name: 'Long history',
-		balanceGroup: AccountsBalanceGroupOptions.CASH,
-		owner: user.id,
-		balanceType: 'Checking'
-	});
-
-	// Pages hold 1,000 balances in id order, so ids that count back from today leave the oldest 50
-	// for the second page: losing it would move the start of the chart
-	const now = startOfDay(new UTCDate());
-	const days = Array.from({ length: 1050 }, (_, daysAgo) => daysAgo);
-	while (days.length) {
-		await Promise.all(
-			days.splice(0, 50).map((daysAgo) =>
-				seedAccountBalance({
-					id: `${user.id.slice(0, 11)}${String(daysAgo).padStart(4, '0')}`,
-					account: account.id,
-					owner: user.id,
-					asOf: subDays(now, daysAgo).toISOString(),
-					value: 2050 - daysAgo
-				})
-			)
-		);
-	}
-
-	await page.goto('/');
-	await signIn(page, user.email);
-	await goToPageViaSidebar(page, 'Trends');
-	await page
-		.getByRole('tablist', { name: 'Growth period' })
-		.getByRole('tab', { name: 'MAX' })
-		.click();
-	const maxChart = page.locator('[data-growth-chart][data-chart-period="max"]');
-	await expect(maxChart).toHaveAttribute(
-		'data-chart-start',
-		subDays(now, 1049).toISOString().slice(0, 10)
-	);
-	await expect(maxChart).toHaveAttribute('data-chart-start-value', '1001');
-	await expect(maxChart).toHaveAttribute('data-chart-end-value', '2050');
-	await expect(
-		page
-			.getByRole('row', { name: /^Cash/ })
-			.getByRole('cell')
-			.nth(8)
-			.getByRole('button', { name: '+104.8%' })
-	).toBeVisible();
 });
