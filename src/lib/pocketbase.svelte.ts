@@ -17,12 +17,37 @@ enum ToastId {
 }
 
 const REALTIME_RETRY_MS = 2000;
+const REALTIME_CONNECT_TIMEOUT_MS = 15000;
+const REALTIME_REQUEST_KEY = 'realtime';
+
+// Every collection a store watches. Each connection asks for all of them once, so moving between
+// pages never touches it.
+const REALTIME_COLLECTIONS = [
+	'accountBalances',
+	'accountShares',
+	'accounts',
+	'assetBalances',
+	'assetShares',
+	'assets',
+	'balanceTypes',
+	'currencies',
+	'exchangeRates',
+	'importSessions',
+	'securities',
+	'securityBalances',
+	'securityTransactions',
+	'transactionLabels',
+	'transactions'
+] as const satisfies Array<keyof CollectionResponses>;
+
+type RealtimeCollection = (typeof REALTIME_COLLECTIONS)[number];
 
 export class PocketBaseContext {
 	authedClient: TypedPocketBase;
 
-	private _syncs = new SvelteMap<StaleSync, Array<() => void>>();
-	private _realtimeRetry: ReturnType<typeof setTimeout> | undefined;
+	private _syncs = new SvelteMap<StaleSync, RealtimeCollection[]>();
+	private _realtime: EventSource | null = null;
+	private _realtimeTimer: ReturnType<typeof setTimeout> | undefined;
 	private _probe: Promise<boolean> | null = null;
 	// Fires on the two browser signals that a dead connection may be usable again: the network
 	// coming back, and the tab becoming visible after a sleep/wake or a backgrounded stretch. While
@@ -32,10 +57,7 @@ export class PocketBaseContext {
 		if (document.visibilityState !== 'visible') return;
 		// A suspended connection can miss events without reporting a disconnect, so even stores
 		// whose last fetch succeeded need a fresh snapshot when the user returns.
-		for (const sync of this._syncs.keys()) {
-			sync.markStale();
-			sync.retryNow();
-		}
+		this.catchUp();
 	};
 
 	constructor() {
@@ -56,9 +78,16 @@ export class PocketBaseContext {
 			if (response.status === 401) toast.error(m.error_auth_failed(), { id: ToastId.AUTH_ERROR });
 			return data;
 		};
-		// The SDK queues its own reconnect right after this, so defer to join that attempt
-		this.authedClient.realtime.onDisconnect = () => queueMicrotask(() => this.connectRealtime());
 		if (!browser) return;
+		// The server keeps sending a connection the events of the user who subscribed on it, so every
+		// login, logout and renewal, in this tab or another, replaces it. Changes to the saved user's
+		// own details keep the token, and the connection.
+		let realtimeToken = '';
+		this.authedClient.authStore.onChange((token) => {
+			if (token === realtimeToken) return;
+			realtimeToken = token;
+			this.connectRealtime(false);
+		}, true);
 		window.addEventListener('online', this._retryTrigger);
 		document.addEventListener('visibilitychange', this._retryTrigger);
 	}
@@ -70,65 +99,79 @@ export class PocketBaseContext {
 	// EventSource has no liveness detection, so an offline network or a slept laptop routinely leaves
 	// the socket in an OPEN state that never errors. The browser's `online` and `visibilitychange`
 	// signals are therefore part of the recovery contract - they are the only trigger in that case.
-	registerRealtimeSync(sync: StaleSync, collections: Array<keyof CollectionResponses>) {
-		untrack(() => {
-			this._syncs.set(
-				sync,
-				collections.map((collection) => this.subscribe(collection, sync))
-			);
-			if (this._syncs.size === 1) this.connectRealtime();
-		});
+	registerRealtimeSync(sync: StaleSync, collections: RealtimeCollection[]) {
+		untrack(() => this._syncs.set(sync, collections));
 	}
 
 	unregisterRealtimeSync(sync: StaleSync) {
 		sync.cancel();
-		for (const unsubscribe of this._syncs.get(sync) ?? []) unsubscribe();
 		this._syncs.delete(sync);
 	}
 
-	// Removes only its own listener: when the app is rebuilt for the next user, their stores are
-	// already watching the same collections by the time the previous ones go away.
-	private subscribe(collection: keyof CollectionResponses, sync: StaleSync) {
-		let isActive = true;
-		const subscription = this.authedClient.collection(collection).subscribe('*', () => {
-			if (isActive) sync.invalidate();
-		});
-		subscription.catch((error) => {
-			if (isActive) this.handleSubscriptionError(error, 'realtime', `subscribe_${collection}`);
-		});
-		return () => {
-			isActive = false;
-			// A failed subscription was reported above and has nothing to remove
-			subscription.then((unsubscribe) => unsubscribe()).catch(() => {});
+	// PocketBase's documented protocol: the server names the connection in its first event, and starts
+	// sending changes once a request with that name has listed the topics.
+	private connectRealtime(isRetry: boolean) {
+		this.closeRealtime();
+		if (!this.authedClient.authStore.token) return;
+
+		const source = new EventSource(this.authedClient.buildURL('/api/realtime'));
+		this._realtime = source;
+		let isAccepted = false;
+		// Browsers disagree on which failures they reconnect after, so any failure opens a new connection
+		const replace = (error: unknown) => {
+			if (source !== this._realtime) return;
+			// The server ends quiet connections every few minutes, so losing one that worked is routine
+			if (!isAccepted) {
+				if (isRetry) logError('realtime', 'connect', error);
+				else this.handleSubscriptionError(error, 'realtime', 'connect');
+			}
+			this.closeRealtime();
+			this._realtimeTimer = setTimeout(() => this.connectRealtime(true), REALTIME_RETRY_MS);
 		};
+		this._realtimeTimer = setTimeout(
+			() => replace(new Error('The realtime connection took too long')),
+			REALTIME_CONNECT_TIMEOUT_MS
+		);
+		source.addEventListener('error', () => replace(new Error('The realtime connection failed')));
+		source.addEventListener('PB_CONNECT', (event) => {
+			this.authedClient
+				.send('/api/realtime', {
+					method: 'POST',
+					body: {
+						clientId: event.lastEventId,
+						subscriptions: REALTIME_COLLECTIONS.map((collection) => `${collection}/*`)
+					},
+					requestKey: REALTIME_REQUEST_KEY
+				})
+				.then(() => {
+					if (source !== this._realtime) return;
+					isAccepted = true;
+					clearTimeout(this._realtimeTimer);
+					this.catchUp();
+				}, replace);
+		});
+		for (const collection of REALTIME_COLLECTIONS) {
+			source.addEventListener(`${collection}/*`, () => {
+				for (const [sync, collections] of this._syncs)
+					if (collections.includes(collection)) sync.invalidate();
+			});
+		}
 	}
 
-	// The SDK reconnects whenever the saved session changes, renewals included, and gives up if that
-	// attempt fails. After a transport error it retries by itself and this resolves immediately.
-	//
-	// HACK: PB_CONNECT stays subscribed for the life of the page, signed out included. With no
-	// subscriptions left, the reconnect the SDK queues on a session change never settles and blocks
-	// every later connection (pocketbase 0.30.0).
-	private connectRealtime() {
-		// No stores means nobody is signed in
-		if (this._syncs.size === 0) return;
-		const { realtime } = this.authedClient;
-		Promise.all([
-			// Replaces the listener left by a failed attempt
-			realtime.unsubscribe('PB_CONNECT'),
-			realtime.subscribe('PB_CONNECT', () => {
-				for (const sync of this._syncs.keys()) {
-					sync.markStale();
-					sync.retryNow();
-				}
-			})
-		]).catch((error) => {
-			logError('pocketbase', 'realtime_connect', error);
-			clearTimeout(this._realtimeRetry);
-			this._realtimeRetry = setTimeout(() => {
-				if (!realtime.isConnected) this.connectRealtime();
-			}, REALTIME_RETRY_MS);
-		});
+	private closeRealtime() {
+		clearTimeout(this._realtimeTimer);
+		this._realtime?.close();
+		this._realtime = null;
+		// Closing the connection leaves its subscription request waiting for an answer
+		this.authedClient.cancelRequest(REALTIME_REQUEST_KEY);
+	}
+
+	// Events are never replayed, so once they start again every store may have missed some
+	private catchUp() {
+		for (const sync of this._syncs.keys()) {
+			sync.markStale();
+			sync.retryNow();
+		}
 	}
 
 	// Storage wiped wholesale, by clearing site data for instance, takes the token without the SDK

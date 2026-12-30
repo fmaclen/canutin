@@ -450,10 +450,10 @@ test('shared account and asset reconcile after a realtime reconnect without relo
 		marketValue: 11000
 	});
 
-	// Track the SDK's realtime EventSource so the test can dispatch a transport error on it. This
-	// covers the SDK's own reconnect path - onDisconnect, then PB_CONNECT - and only that path: a
-	// real network drop usually leaves the socket OPEN without ever erroring, which is why the
-	// offline test below drives the browser's online/visibility triggers instead.
+	// Track the realtime EventSource so the test can dispatch a transport error on it. This covers
+	// reconnecting after an error, and only that path: a real network drop usually leaves the socket
+	// OPEN without ever erroring, which is why the offline test below drives the browser's
+	// online/visibility triggers instead.
 	await page.addInitScript(() => {
 		const NativeEventSource = window.EventSource;
 		const sources: EventSource[] = [];
@@ -473,8 +473,8 @@ test('shared account and asset reconcile after a realtime reconnect without relo
 	await expect(page.getByRole('row', { name: /Reconnect savings/ })).toHaveCount(0);
 
 	// Hold the realtime connection down while both records are shared, so the create events are
-	// never delivered to this session. Gating the reconnect (rather than aborting it) keeps the SDK
-	// from backing off, so releasing the gate reconnects promptly.
+	// never delivered to this session. Gating the reconnect (rather than aborting it) avoids waiting
+	// for another attempt after releasing the gate.
 	let releaseRealtime = () => {};
 	const realtimeGate = new Promise<void>((resolve) => {
 		releaseRealtime = resolve;
@@ -525,7 +525,7 @@ test('shared account reconciles after the browser goes offline and back online',
 	page
 }) => {
 	// Only CDP reproduces a real network drop. `context.setOffline()` tears the realtime EventSource
-	// down, so the SDK sees a transport error and reconnects on its own; an actual offline network -
+	// down, so the app sees a transport error and reconnects on its own; an actual offline network -
 	// what DevTools' offline mode emulates - leaves the socket OPEN and silent instead.
 	test.skip(browserName !== 'chromium', 'Network emulation is only available through CDP');
 	const cdp = await page.context().newCDPSession(page);
@@ -582,7 +582,7 @@ test('shared account reconciles after the browser goes offline and back online',
 	const checkingRow = page.getByRole('row', { name: /Offline checking/ });
 	await expect(checkingRow).toContainText('$1,500.00');
 
-	// A real network drop leaves the realtime socket OPEN and error-free, so the SDK never notices it
+	// A real network drop leaves the realtime socket OPEN and error-free, so the app never notices it
 	// and never reconnects. The socket even keeps delivering events - but the refetch each one
 	// schedules dies on the dead network and its result is discarded, which is what the connection
 	// toast reports. Waiting for that toast is what makes this test meaningful: it proves the missed
