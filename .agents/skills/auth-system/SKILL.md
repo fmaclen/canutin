@@ -7,7 +7,7 @@ description: PocketBase-based auth - users collection, context store, protected 
 
 ## Overview
 
-Canutin uses PocketBase's built-in `users` auth collection. The frontend auth state lives in `src/lib/auth.svelte.ts`. There is no external IdP.
+Canutin uses PocketBase's built-in `users` auth collection. The frontend auth state lives in `src/lib/auth.svelte.ts`. There is no external IdP. Scripts authenticate with [API keys](#api-keys) instead of a session.
 
 ## Key Files
 
@@ -18,10 +18,12 @@ Canutin uses PocketBase's built-in `users` auth collection. The frontend auth st
 | `src/routes/(guest)/auth/`          | Login and signup pages                    |
 | `src/routes/auth-guard.svelte`      | Protected route guard                     |
 | `src/routes/(guest)/+layout.svelte` | Guest route layout                        |
+| `pocketbase/api_keys.go`            | API key checks and management routes      |
 
 ## Collections
 
 - `users` — PocketBase auth collection. Email + password with `emailVisibility` controlled per record.
+- `apiKeys` — one row per API key, with every rule locked. Holds a SHA-256 digest, never the key.
 - `_superusers` — PocketBase built-in administrators, who sign in at `/_/`. Never used by the app itself.
 
 Types are generated in `src/lib/pocketbase.schema.ts`.
@@ -68,6 +70,27 @@ another tab. Never copy session state anywhere else.
 
 Only `getAdminPB` and `pb-import.ts` turn renewal off, because its timer keeps a one-shot command from
 exiting.
+
+## API keys
+
+`authenticateAPIKey` resolves `Authorization: Bearer canutin_…` to the key's owner on every request, so
+collection rules and handlers see an ordinary `users` record in `e.Auth`, plus `apiKeyScope` as custom data.
+Nothing is cached: revoking, expiring, or deleting the owner applies to the next request.
+
+- **Default deny.** `authorizeAPIKey` rejects any route or collection missing from `apiKeyRoutes` and
+  `apiKeyCollections`. A new route or collection stays closed to keys until it is listed there; when you
+  list one, update the API key section of `pocketbase/skill.go`.
+- **Relations count.** `expand`, `filter`, and `sort` may only pass through listed collections, because a
+  relation would otherwise reach `users` and `plaidConnections`.
+- **Shares without emails.** Keys read shares because valuing shared records needs them, minus
+  `recipientEmail`. A field hidden from keys needs both the enrich hook and the check in `apiKeyFieldGuard`,
+  or filtering would still reveal it.
+- **Bank links and shares stay interactive.** A key cannot edit an account's bank link, revert a Plaid sync
+  whose connection still exists, or remove a linked or shared account or asset, by deletion or by reverting
+  the import that created it. A new route that deletes either must call `checkAPIKeyDelete` first.
+- **Never issue a session from a key.** Keep auth, key, share, Plaid, file-token, batch, and realtime routes
+  off the lists.
+- **Status codes.** 401 for an unknown, expired, or revoked key; 403 for anything the key may not do.
 
 ## Dev Credentials
 

@@ -14,6 +14,7 @@ export enum Collections {
 	AccountBalances = "accountBalances",
 	AccountShares = "accountShares",
 	Accounts = "accounts",
+	ApiKeys = "apiKeys",
 	AssetBalances = "assetBalances",
 	AssetShares = "assetShares",
 	Assets = "assets",
@@ -170,6 +171,22 @@ export type AccountsRecord = {
 	name: string
 	notes?: string
 	owner: RecordIdString
+	updated: IsoAutoDateString
+}
+
+export enum ApiKeysScopeOptions {
+	"read" = "read",
+	"write" = "write",
+}
+export type ApiKeysRecord = {
+	created: IsoAutoDateString
+	digest: string
+	expiresAt?: IsoDateString
+	id: string
+	lastUsedAt?: IsoDateString
+	name: string
+	owner: RecordIdString
+	scope: ApiKeysScopeOptions
 	updated: IsoAutoDateString
 }
 
@@ -426,6 +443,7 @@ export type SuperusersResponse<Texpand = unknown> = Required<SuperusersRecord> &
 export type AccountBalancesResponse<Texpand = unknown> = Required<AccountBalancesRecord> & BaseSystemFields<Texpand>
 export type AccountSharesResponse<Texpand = unknown> = Required<AccountSharesRecord> & BaseSystemFields<Texpand>
 export type AccountsResponse<Texpand = unknown> = Required<AccountsRecord> & BaseSystemFields<Texpand>
+export type ApiKeysResponse<Texpand = unknown> = Required<ApiKeysRecord> & BaseSystemFields<Texpand>
 export type AssetBalancesResponse<Texpand = unknown> = Required<AssetBalancesRecord> & BaseSystemFields<Texpand>
 export type AssetSharesResponse<Texpand = unknown> = Required<AssetSharesRecord> & BaseSystemFields<Texpand>
 export type AssetsResponse<Texpand = unknown> = Required<AssetsRecord> & BaseSystemFields<Texpand>
@@ -455,6 +473,7 @@ export type CollectionRecords = {
 	accountBalances: AccountBalancesRecord
 	accountShares: AccountSharesRecord
 	accounts: AccountsRecord
+	apiKeys: ApiKeysRecord
 	assetBalances: AssetBalancesRecord
 	assetShares: AssetSharesRecord
 	assets: AssetsRecord
@@ -483,6 +502,7 @@ export type CollectionResponses = {
 	accountBalances: AccountBalancesResponse
 	accountShares: AccountSharesResponse
 	accounts: AccountsResponse
+	apiKeys: ApiKeysResponse
 	assetBalances: AssetBalancesResponse
 	assetShares: AssetSharesResponse
 	assets: AssetsResponse

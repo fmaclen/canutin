@@ -88,6 +88,7 @@ export async function resetDatabase() {
 		'balanceTypes',
 		'currencies',
 		'importSessions',
+		'apiKeys',
 		'users'
 	]) {
 		await pbAdmin.collections.truncate(collection);

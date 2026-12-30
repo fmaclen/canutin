@@ -19,6 +19,7 @@ import (
 	validation "ganigeorgiev.com/pocketbase/ozzo-validation/v4"
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/hook"
 )
 
 func deleteCurrencyExchangeRates(e *core.RecordEvent) error {
@@ -96,6 +97,13 @@ func main() {
 			}
 			return re.Next()
 		})
+
+		e.Router.Bind(&hook.Handler[*core.RequestEvent]{
+			Id:       "canutinAuthenticateAPIKey",
+			Priority: apis.DefaultLoadAuthTokenMiddlewarePriority - 1,
+			Func:     authenticateAPIKey,
+		})
+		e.Router.BindFunc(authorizeAPIKey)
 
 		// A compressed size can reveal a secret that shares the response with text an attacker
 		// controls, so only record lists read by regular users are compressed. Superuser lists stay
@@ -176,6 +184,21 @@ func main() {
 		}).Bind(apis.Gzip())
 
 		e.Router.GET("/api/canutin/skill", canutinSkillHandler(e.App))
+		e.Router.GET("/api/canutin/whoami", func(re *core.RequestEvent) error {
+			return re.JSON(200, map[string]any{
+				"id":    re.Auth.Id,
+				"scope": re.Auth.GetString(apiKeyScopeField),
+			})
+		}).Bind(apis.RequireAuth("users"))
+		e.Router.GET("/api/canutin/keys", listAPIKeysHandler(e.App)).Bind(
+			apis.RequireAuth("users"),
+		)
+		e.Router.POST("/api/canutin/keys", createAPIKeyHandler(e.App)).Bind(
+			apis.RequireAuth("users"),
+		)
+		e.Router.DELETE("/api/canutin/keys/{id}", revokeAPIKeyHandler(e.App)).Bind(
+			apis.RequireAuth("users"),
+		)
 		e.Router.POST("/api/canutin/plaid/link-token", plaidLinkTokenHandler(e.App)).Bind(
 			apis.RequireAuth("users"),
 		)
@@ -217,6 +240,11 @@ func main() {
 		}
 		return e.Next()
 	})
+
+	app.OnRecordCreateRequest("accounts").BindFunc(validateAPIKeyAccountWrite)
+	app.OnRecordUpdateRequest("accounts").BindFunc(validateAPIKeyAccountWrite)
+	app.OnRecordDeleteRequest("accounts", "assets").BindFunc(validateAPIKeyDeleteRequest)
+	app.OnRecordEnrich("accountShares", "assetShares").BindFunc(hideShareEmailFromAPIKey)
 
 	// NOTE: blocks creating or editing a balance/transaction on a closed account. Request-bound
 	// (not a model hook) so imports can still restore closed-account history.
@@ -260,7 +288,9 @@ func main() {
 		}
 		return e.Next()
 	})
-	app.OnRecordUpdateRequest("currencies").BindFunc(validateOwnerImmutableUserUpdate)
+	app.OnRecordUpdateRequest(
+		"accounts", "assets", "balanceTypes", "currencies", "transactionLabels",
+	).BindFunc(validateOwnerImmutableUserUpdate)
 
 	app.OnRecordValidate("currencies").BindFunc(func(e *core.RecordEvent) error {
 		if !e.Record.IsNew() && e.Record.Original().GetString("code") != e.Record.GetString("code") {

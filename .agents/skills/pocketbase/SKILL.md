@@ -21,6 +21,7 @@ Backend runtime and database for canutin. Custom Go hooks extend PocketBase with
 - Regular user auth: `POST /api/collections/users/auth-with-password`
 - Superuser auth: `POST /api/collections/_superusers/auth-with-password`
 - Include token in `Authorization: Bearer <token>` for subsequent requests
+- API keys for scripts, and what they can reach: see [auth-system](../auth-system/SKILL.md#api-keys)
 - Test helpers in `e2e/pocketbase.helpers.ts` already handle auth — use them instead of reimplementing
 
 PocketBase answers 401 to any request carrying an unknown or expired `Authorization` token, on every route. Requests without the header stay anonymous. `main.go` drops `Basic` credentials first, because a password-protected reverse proxy forwards its own.
@@ -29,7 +30,7 @@ PocketBase answers 401 to any request carrying an unknown or expired `Authorizat
 
 Source of truth: `src/lib/pocketbase.schema.ts` (generated from live schema).
 
-Core collections: `users`, `accounts`, `transactions`, `assets`, `accountBalances`, `assetBalances`, `balanceTypes`, `transactionLabels`, `accountShares`, `assetShares`.
+Core collections: `users`, `apiKeys`, `accounts`, `transactions`, `assets`, `accountBalances`, `assetBalances`, `balanceTypes`, `transactionLabels`, `accountShares`, `assetShares`.
 
 - All collections are queryable by superadmins
 - Regular users are scoped via collection API rules (see the admin UI)
@@ -66,14 +67,15 @@ The public `/api/canutin/config` endpoint returns `setupReady`, `demoEnabled`, `
 
 ## Custom Go Hooks
 
-Location: `pocketbase/main.go` (split into `balance.go`, `shares.go`, `import.go`).
+Location: `pocketbase/main.go` (split into `balance.go`, `shares.go`, `import.go`, `api_keys.go`).
 
 Current hooks:
 
 - **Balance calculation** — after transaction create/update/delete, enqueues affected account(s) for balance recalculation with a 250ms trailing-edge debounce
 - **Shares** — ownership/permission extensions on accounts and assets
+- **API keys** — authentication, default-deny authorization, and `/api/canutin/keys`
 - **Bulk import** — `/api/canutin/import` and `/api/canutin/import/revert` (see [pb-import.md](../pb-import/SKILL.md))
-- **Response compression** — gzips record lists of 1 KB or more for signed-in regular users. A compressed size can reveal a secret that shares the response with attacker-chosen text, so check what a route returns before adding it, and keep `apis.Gzip()` off the router as a whole: auth, file-token, Plaid, and superuser responses carry secrets, and realtime must stream unbuffered
+- **Response compression** — gzips record lists of 1 KB or more for regular users and API keys. A compressed size can reveal a secret that shares the response with attacker-chosen text, so check what a route returns before adding it, and keep `apis.Gzip()` off the router as a whole: auth, file-token, Plaid, and superuser responses carry secrets, and realtime must stream unbuffered
 
 Pattern for new hooks:
 

@@ -58,7 +58,7 @@ test('the executable runs alone, keeps its data beside it and writes nothing els
 	try {
 		// The frontend, including a deep link and the `_app` files it loads, comes from the executable
 		const page = await (await fetch(url)).text();
-		expect(await (await fetch(`${url}/settings/agents`)).text()).toBe(page);
+		expect(await (await fetch(`${url}/settings/api`)).text()).toBe(page);
 		const scripts = [...page.matchAll(/"([^"]*\/_app\/immutable\/[^"]+\.js)"/g)];
 		expect(scripts.length).toBeGreaterThan(0);
 		for (const [, script] of scripts) {
