@@ -16,6 +16,11 @@ test('skill route serves live markdown schema reference', async () => {
 	expect(nameRow).toContain('| name | text |');
 	expect(body).toContain('### latestSecurityBalances (view)');
 
+	expect(body).toContain('### API key');
+	expect(body).toContain('GET /api/canutin/whoami');
+	expect(body).not.toContain('### apiKeys');
+	expect(body).not.toContain('digest');
+
 	expect(body).not.toContain('| created |');
 	expect(body).not.toContain('| updated |');
 });

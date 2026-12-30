@@ -19,7 +19,7 @@ export PB_URL="http://127.0.0.1:$PB_PORT"
 
 ## Authentication
 
-All API calls require a Bearer token from a regular user (not superadmin):
+All API calls require a Bearer token from a regular user (not superadmin). A `write` [API key](../auth-system/SKILL.md#api-keys) works for all of them except reverting a Plaid sync; otherwise sign in:
 
 ```bash
 # Get a token

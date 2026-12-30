@@ -1237,6 +1237,10 @@ func handleRevert(app core.App, re *core.RequestEvent) error {
 	if session.GetString("status") == "rolled_back" {
 		return re.JSON(http.StatusBadRequest, map[string]string{"error": "Session already reverted"})
 	}
+	// Reverting a Plaid sync resets its connection, and API keys cannot manage Plaid
+	if auth.GetString(apiKeyScopeField) != "" && session.GetString("connection") != "" {
+		return re.JSON(http.StatusForbidden, map[string]string{"error": "API keys cannot revert a Plaid sync"})
+	}
 
 	revertingSessions.Store(body.SessionID, struct{}{})
 	defer revertingSessions.Delete(body.SessionID)

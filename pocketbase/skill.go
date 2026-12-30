@@ -29,6 +29,33 @@ const skillAuthSection = `## Base URL & authentication
 The base URL is the Canutin origin. PocketBase serves the frontend, API, and
 administrator dashboard at ` + "`/_/`" + ` from the same address.
 
+Send credentials as ` + "`Authorization: Bearer <token>`" + ` on every request. The token is either an API key
+or a session token.
+
+### API key
+
+Use an API key when you were given one: it starts with ` + "`canutin_`" + `, needs no sign-in or renewal, and works
+until it expires or its owner revokes it. Send it only in the header, never in a URL.
+
+- Start with ` + "`GET /api/canutin/whoami`" + `, which returns ` + "`{ id, scope }`" + `. ` + "`id`" + ` is the value to send as
+  ` + "`owner`" + ` when creating records.
+- A key sees and changes only what its owner can, shared records included. ` + "`read`" + ` keys can list and view;
+  ` + "`write`" + ` keys can also create, update, delete, import, and revert.
+- A 401 means the key is unknown, expired, or revoked. A 403 means the key cannot make that request, so ask
+  the user instead of retrying.
+- Keys work on every collection below except ` + "`users`" + ` and ` + "`plaidConnections`" + `. ` + "`accountShares`" + `,
+  ` + "`assetShares`" + `, ` + "`importSessions`" + `, and the ` + "`latest*Balances`" + ` views are read-only.
+- Shares come without ` + "`recipientEmail`" + `, which a key cannot filter or sort by either. Use the
+  ` + "`recipient`" + ` and ` + "`grantedBy`" + ` ids, ` + "`perspective`" + `, and ` + "`includeInNetWorth`" + ` to value shared records.
+- ` + "`expand`" + `, ` + "`filter`" + `, and ` + "`sort`" + ` cannot pass through ` + "`users`" + ` or ` + "`plaidConnections`" + ` records.
+  ` + "`owner = '<id>'`" + ` works; ` + "`expand=owner`" + ` does not.
+- An account's ` + "`connection`" + `, ` + "`externalId`" + `, and ` + "`externalMask`" + ` fields cannot be changed.
+- Outside the collections, keys work on ` + "`/api/health`" + `, ` + "`/api/canutin/config`" + `, ` + "`/api/canutin/skill`" + `,
+  ` + "`/api/canutin/whoami`" + `, import, import revert, and ` + "`securities/with-initial-transaction`" + `. Everything
+  else needs a session: sign-in, managing keys and shares, Plaid, file tokens, batch, and realtime.
+
+### Session token
+
 Authenticate a user with:
 
 ` + "```" + `
@@ -36,8 +63,7 @@ POST /api/collections/users/auth-with-password
 { "identity": "user@example.com", "password": "…" }
 ` + "```" + `
 
-The response includes a ` + "`token`" + `. Send it as ` + "`Authorization: Bearer <token>`" + ` on every
-subsequent request. Tokens are scoped to the authenticated user; the API rules below
+The response includes a ` + "`token`" + `. It is scoped to the authenticated user; the API rules below
 decide what that user can see and change.
 
 New user sessions last 14 days. A successful auth refresh before expiry issues a new
@@ -68,7 +94,7 @@ Query parameters:
 - ` + "`sort=`" + ` — order results (e.g. ` + "`sort=-created`" + ` for newest first).
 - ` + "`page`" + ` / ` + "`perPage`" + ` — pagination controls.
 
-Lists of 1 KB or more are gzipped for ` + "`users`" + ` tokens when ` + "`Accept-Encoding`" + ` names gzip; anonymous and superuser lists never are.
+Lists of 1 KB or more are gzipped for ` + "`users`" + ` tokens and API keys when ` + "`Accept-Encoding`" + ` names gzip; anonymous and superuser lists never are.
 
 System fields present on every record of a regular collection: ` + "`id`" + ` (15-char identifier),
 ` + "`created`" + `, and ` + "`updated`" + ` (timestamps). They are read-only and are not repeated in the
@@ -117,6 +143,17 @@ const skillCustomEndpointsSection = "## Custom endpoints\n\n" +
 	"`{ setupReady, demoEnabled, plausibleDomain, plausibleScriptUrl }`. " +
 	"`setupReady` indicates whether an administrator has been provisioned. " +
 	"The remaining fields expose the demo flag and public analytics settings from the running server; no credentials are returned.\n" +
+	"- `GET /api/canutin/whoami` — returns `{ id, scope }` for the authenticated user. `scope` is `read` or " +
+	"`write` for an API key and empty for a session.\n" +
+	"- `GET /api/canutin/keys` — requires a `users` session. Returns `{ items }`, newest first, where each key is " +
+	"`{ id, name, scope, expiresAt, lastUsedAt, created }`. Dates are UTC ISO 8601 strings, or empty for no expiry " +
+	"or a key that was never used. `lastUsedAt` is accurate to about a minute.\n" +
+	"- `POST /api/canutin/keys` — requires a `users` session. Body is `{ name, scope, expiresAt }`: `name` is " +
+	"required and holds up to 100 characters, `scope` is `read` (default) or `write`, and `expiresAt` is a future " +
+	"RFC 3339 date, or empty to last until revoked. Returns `{ key, secret }`; the secret is never shown again. " +
+	"The shared demo account gets a 403.\n" +
+	"- `DELETE /api/canutin/keys/{id}` — requires a `users` session. Revokes the user's own key at once and returns " +
+	"204, or 404 for any other key. Changing the password does not revoke keys.\n" +
 	"- `POST /api/canutin/import` — requires any authenticated token. Body is an import " +
 	"payload with a required `sessionLabel` and optional per-collection arrays; the exact field " +
 	"shape of each array is generated under **Import payload shape** below. At least one quote is " +
@@ -140,7 +177,8 @@ const skillCustomEndpointsSection = "## Custom endpoints\n\n" +
 	"`{ sessionId }`. Returns `{ sessionId, deleted }`. Revert deletes import-session-tagged " +
 	"financial rows, but does not remove import-created `currencies` rows or their manual " +
 	"`exchangeRates` quotes because those rows do not carry an `importSession` tag. Reverting a " +
-	"Plaid sync session also clears its connection cursor and last sync time so the next sync refetches history.\n" +
+	"Plaid sync session also clears its connection cursor and last sync time so the next sync refetches history. " +
+	"API keys get a 403 for a Plaid sync session, and nothing changes.\n" +
 	"- `POST /api/canutin/plaid/connections/{id}/sync` — requires a `users` token and an owned Plaid " +
 	"connection. Synchronizes posted cash transactions from the connection's saved cursor, stores Plaid's original " +
 	"transaction description when available, and translates Plaid personal finance primary categories into sentence-case " +
@@ -286,7 +324,8 @@ func canutinSkillHandler(app core.App) func(*core.RequestEvent) error {
 		})
 
 		for _, collection := range collections {
-			if collection.System {
+			// API keys are managed through custom endpoints; the collection itself is unreachable.
+			if collection.System || collection.Name == "apiKeys" {
 				continue
 			}
 			if err := writeCollectionReference(&doc, collection, collectionNameByID); err != nil {
