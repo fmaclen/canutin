@@ -665,6 +665,7 @@
 	"settings_api_keys_create_section_title": "Nueva clave de API",
 	"settings_api_keys_create_button": "Crear clave",
 	"settings_api_keys_create_failed": "No se pudo crear la clave de API",
+	"settings_api_keys_create_unconfirmed": "No se pudo confirmar si se creó la clave de API. Revisa tus claves de API antes de volver a intentarlo. Si aparece en la lista, revócala, porque Canutin no puede mostrártela.",
 	"settings_api_keys_secret_title": "Copia tu clave de API ahora",
 	"settings_api_keys_secret_description": "Esta es la única vez que verás esta clave. Canutin no puede volver a mostrarla. Si la pierdes, revócala y crea una nueva.",
 	"settings_api_keys_secret_label": "Clave de API",

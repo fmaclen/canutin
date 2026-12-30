@@ -154,6 +154,146 @@ test('an API key can be given write access and an expiry date', async ({ page })
 	await expect(keyRow.getByRole('button', { name: 'Revoke' })).toBeInViewport({ ratio: 1 });
 });
 
+test('an unusable expiry date never becomes a key that works until revoked', async ({
+	page,
+	isMobile
+}) => {
+	const sunniva = await seedUser('sunniva');
+	await page.goto('/');
+	await signIn(page, sunniva.email);
+	await goToPageViaSidebar(page, 'AI agents');
+	const expires = page.getByLabel('Expires');
+	const createButton = page.getByRole('button', { name: 'Create key' });
+	await page.getByLabel('Name').fill('Budget script');
+	await expect(createButton).toBeEnabled();
+
+	// A date field accepts years of more than four digits from anything but the keyboard
+	await expires.evaluate((field: HTMLInputElement) => {
+		field.value = '12345-01-01';
+		field.dispatchEvent(new Event('input', { bubbles: true }));
+	});
+	await expect(createButton).toBeDisabled();
+	await expect(page.getByText('Works until you revoke it')).not.toBeVisible();
+
+	await expires.fill('');
+	await expect(createButton).toBeEnabled();
+	await expect(page.getByText('Works until you revoke it')).toBeVisible();
+
+	// Phones pick dates from a calendar, so only a keyboard can type part of a date or a long year
+	if (!isMobile) {
+		await expires.focus();
+		await page.keyboard.type('0101');
+		await createButton.click();
+		await expect(expires).toBeFocused();
+		await expect(page.getByText('No API keys yet')).toBeVisible();
+
+		await expires.fill('');
+		await expires.blur();
+		await expires.focus();
+		await page.keyboard.type('0101123456');
+		await expect(expires).toHaveValue(/^\d{4}-01-01$/);
+	}
+});
+
+test('a key whose answer was lost shows up so that it can be revoked', async ({ page }) => {
+	const odalric = await seedUser('odalric');
+	await page.goto('/');
+	await signIn(page, odalric.email);
+	await goToPageViaSidebar(page, 'AI agents');
+	const keyRow = page.getByRole('row', { name: 'Budget script' });
+	await expect(page.getByText('No API keys yet')).toBeVisible();
+
+	const failed = page.getByText("Couldn't create the API key");
+	const unconfirmed = page.getByText("Couldn't confirm whether the API key was created");
+
+	// A refusal is certain, so it reads as a plain failure
+	await page.route('**/api/canutin/keys', (route) => route.fulfill({ status: 400, json: {} }));
+	await page.getByLabel('Name').fill('Budget script');
+	await page.getByRole('button', { name: 'Create key' }).click();
+	await expect(failed).toBeVisible();
+	await expect(unconfirmed).not.toBeVisible();
+	await page.unroute('**/api/canutin/keys');
+	await page.reload();
+	await expect(page.getByText('No API keys yet')).toBeVisible();
+
+	let creations = 0;
+	await page.route('**/api/canutin/keys', async (route) => {
+		if (route.request().method() !== 'POST') return route.continue();
+		creations++;
+		await route.fetch();
+		await route.abort('connectionreset');
+	});
+	await page.getByLabel('Name').fill('Budget script');
+	await page.getByRole('button', { name: 'Create key' }).click();
+	await expect(unconfirmed).toBeVisible();
+	await expect(unconfirmed).toContainText("If it's listed, revoke it");
+	await expect(failed).not.toBeVisible();
+	await expect(keyRow).toBeVisible();
+	await expect(page.getByRole('alertdialog', { name: 'Copy your API key now' })).not.toBeVisible();
+	expect(creations).toBe(1);
+
+	await keyRow.getByRole('button', { name: 'Revoke' }).click();
+	await page.getByRole('alertdialog').getByRole('button', { name: 'Revoke' }).click();
+	await expect(keyRow).not.toBeVisible();
+	await expect(page.getByText('No API keys yet')).toBeVisible();
+});
+
+test('a revocation on its way cannot be cancelled or overtaken by another', async ({ page }) => {
+	const thyra = await seedUser('thyra');
+	const userPB = await getUserPB(thyra.email);
+	for (const name of ['Budget script', 'Tax script']) {
+		await userPB.send('/api/canutin/keys', { method: 'POST', body: { name } });
+	}
+	await page.goto('/');
+	await signIn(page, thyra.email);
+	await goToPageViaSidebar(page, 'AI agents');
+	const budgetRow = page.getByRole('row', { name: 'Budget script' });
+	const taxRow = page.getByRole('row', { name: 'Tax script' });
+	const dialog = page.getByRole('alertdialog', { name: 'Revoke Budget script?' });
+	const cancelButton = dialog.getByRole('button', { name: 'Cancel' });
+	const confirmButton = dialog.getByRole('button', { name: 'Revoke' });
+
+	await expect(budgetRow).toBeVisible();
+	await expect(taxRow).toBeVisible();
+
+	// Hold both the revocation and the list it refreshes
+	const releases: (() => void)[] = [];
+	await page.route('**/api/canutin/keys**', async (route) => {
+		await new Promise<void>((resolve) => releases.push(resolve));
+		await route.continue();
+	});
+	await budgetRow.getByRole('button', { name: 'Revoke' }).click();
+	await expect(cancelButton).toBeEnabled();
+	await expect(confirmButton).toBeEnabled();
+	await confirmButton.click();
+	const expectPending = async () => {
+		await expect(confirmButton).toBeDisabled();
+		await expect(cancelButton).toBeDisabled();
+		await expect(confirmButton).toHaveAttribute('aria-busy', 'true');
+		for (const button of await page.locator('td').getByText('Revoke', { exact: true }).all()) {
+			await expect(button).toBeDisabled();
+		}
+		await cancelButton.click({ force: true });
+		await page.keyboard.press('Escape');
+		await page.keyboard.press('Enter');
+		await expect(dialog).toBeVisible();
+	};
+	await expect.poll(() => releases.length).toBe(1);
+	await expectPending();
+	releases[0]();
+	await expect.poll(() => releases.length).toBe(2);
+	await expectPending();
+	releases[1]();
+
+	await expect(dialog).not.toBeVisible();
+	await expect(budgetRow).not.toBeVisible();
+	await page.unroute('**/api/canutin/keys**');
+	await taxRow.getByRole('button', { name: 'Revoke' }).click();
+	await page.getByRole('alertdialog').getByRole('button', { name: 'Revoke' }).click();
+	await expect(taxRow).not.toBeVisible();
+	await expect(page.getByText('No API keys yet')).toBeVisible();
+});
+
 test('a new API key is never shown to whoever uses the browser next', async ({ page }) => {
 	const cordelia = await seedUser('cordelia');
 	const hugo = await seedUser('hugo');

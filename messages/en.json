@@ -665,6 +665,7 @@
 	"settings_api_keys_create_section_title": "New API key",
 	"settings_api_keys_create_button": "Create key",
 	"settings_api_keys_create_failed": "Couldn't create the API key",
+	"settings_api_keys_create_unconfirmed": "Couldn't confirm whether the API key was created. Check your API keys before trying again. If it's listed, revoke it, because Canutin can't show it to you.",
 	"settings_api_keys_secret_title": "Copy your API key now",
 	"settings_api_keys_secret_description": "This is the only time you'll see this key. Canutin can't show it again. If you lose it, revoke it and create a new one.",
 	"settings_api_keys_secret_label": "API key",

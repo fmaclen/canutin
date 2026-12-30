@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { endOfDay, format, isPast, parseISO } from 'date-fns';
+	import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
+	import { endOfDay, format, isPast, isValid, parseISO } from 'date-fns';
 	import { ClientResponseError } from 'pocketbase';
 	import { toast } from 'svelte-sonner';
 
@@ -48,7 +49,7 @@
 	let keys: ApiKey[] = $state([]);
 	let isLoading = $state(true);
 	let hasFailed = $state(false);
-	let revokingKeyId: string | null = $state(null);
+	let isRevoking = $state(false);
 
 	let name = $state('');
 	let scope: ApiKeyScope = $state('read');
@@ -59,6 +60,8 @@
 
 	// A key works through the whole of the day picked, as that day falls where the user is
 	const expiresAt = $derived(expiresOn ? endOfDay(parseISO(expiresOn)) : null);
+	// Date fields can hold years of more than four digits, which don't parse
+	const isExpiryValid = $derived(!expiresAt || isValid(expiresAt));
 
 	$effect(() => {
 		if (!isDemoAccount) void loadKeys();
@@ -85,6 +88,7 @@
 	async function handleCreate() {
 		if (isCreating) return;
 		isCreating = true;
+		const userId = pb.authedClient.authStore.record?.id;
 
 		try {
 			const result = await pb.authedClient.send<{ key: ApiKey; secret: string }>(
@@ -101,16 +105,25 @@
 			await loadKeys();
 		} catch (error) {
 			if (error instanceof ClientResponseError && error.isAbort) return;
+			// Someone else may have signed in while the request was failing
+			if (pb.authedClient.authStore.record?.id !== userId) return;
 			logError('settingsAgents', 'create_key', error);
-			toast.error(m.settings_api_keys_create_failed());
+			if (error instanceof ClientResponseError && error.status >= 400 && error.status < 500) {
+				toast.error(m.settings_api_keys_create_failed());
+				return;
+			}
+			// Without a clear refusal the key may exist, and then it has to be revocable. The message
+			// says what to do about it, so it stays long enough to be read.
+			toast.error(m.settings_api_keys_create_unconfirmed(), { duration: 20_000 });
+			await loadKeys();
 		} finally {
 			isCreating = false;
 		}
 	}
 
 	async function handleRevoke(keyId: string) {
-		if (revokingKeyId) return;
-		revokingKeyId = keyId;
+		if (isRevoking) return;
+		isRevoking = true;
 
 		try {
 			await pb.authedClient.send(`/api/canutin/keys/${keyId}`, { method: 'DELETE' });
@@ -126,7 +139,7 @@
 			logError('settingsAgents', 'revoke_key', error);
 			toast.error(m.settings_api_keys_revoke_failed());
 		} finally {
-			revokingKeyId = null;
+			isRevoking = false;
 		}
 	}
 </script>
@@ -229,7 +242,7 @@
 							</Table.Cell>
 							<Table.Cell class="w-0 py-3 text-right align-top @4xl:py-2 @4xl:align-middle">
 								<AlertDialog.Root>
-									<AlertDialog.Trigger disabled={revokingKeyId === key.id}>
+									<AlertDialog.Trigger disabled={isRevoking}>
 										{#snippet child({ props })}
 											<!-- The invisible edge makes the button 44px tall to a finger -->
 											<Button
@@ -242,7 +255,8 @@
 											</Button>
 										{/snippet}
 									</AlertDialog.Trigger>
-									<AlertDialog.Content>
+									<!-- A revocation can't be called back once sent, so the dialog stays until it ends -->
+									<AlertDialog.Content escapeKeydownBehavior={isRevoking ? 'ignore' : 'close'}>
 										<AlertDialog.Header>
 											<AlertDialog.Title class="wrap-anywhere">
 												{m.settings_api_keys_revoke_confirm_title({ name: key.name })}
@@ -252,11 +266,23 @@
 											</AlertDialog.Description>
 										</AlertDialog.Header>
 										<AlertDialog.Footer>
-											<AlertDialog.Cancel>
+											<AlertDialog.Cancel disabled={isRevoking} aria-disabled={isRevoking}>
 												{m.settings_api_keys_revoke_confirm_cancel()}
 											</AlertDialog.Cancel>
-											<AlertDialog.Action onclick={() => handleRevoke(key.id)}>
-												{m.settings_api_keys_revoke_button()}
+											<AlertDialog.Action
+												class="relative"
+												aria-disabled={isRevoking}
+												aria-busy={isRevoking}
+												onclick={() => handleRevoke(key.id)}
+											>
+												<span class={isRevoking ? 'opacity-0' : ''}>
+													{m.settings_api_keys_revoke_button()}
+												</span>
+												{#if isRevoking}
+													<span class="absolute inset-0 grid place-items-center">
+														<LoaderCircleIcon class="animate-spin" />
+													</span>
+												{/if}
 											</AlertDialog.Action>
 										</AlertDialog.Footer>
 									</AlertDialog.Content>
@@ -334,12 +360,15 @@
 								type="date"
 								bind:value={expiresOn}
 								min={format(new Date(), 'yyyy-MM-dd')}
+								max="9999-12-31"
 								aria-describedby="key-expires-description"
 							/>
 							<p id="key-expires-description" class="text-muted-foreground text-sm">
-								{expiresAt
-									? m.settings_api_keys_expires_description({ moment: formatDateTime(expiresAt) })
-									: m.settings_api_keys_expires_never_description()}
+								{#if !expiresAt}
+									{m.settings_api_keys_expires_never_description()}
+								{:else if isExpiryValid}
+									{m.settings_api_keys_expires_description({ moment: formatDateTime(expiresAt) })}
+								{/if}
 							</p>
 						</div>
 					</FormFieldRow>
@@ -347,7 +376,7 @@
 
 				<footer class="border-border bg-border border-t p-2 max-md:px-4">
 					<div class="flex justify-end">
-						<Button type="submit" disabled={!name.trim() || isCreating}
+						<Button type="submit" disabled={!name.trim() || !isExpiryValid || isCreating}
 							>{m.settings_api_keys_create_button()}</Button
 						>
 					</div>
