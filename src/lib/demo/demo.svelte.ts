@@ -3,7 +3,7 @@ import { getContext, setContext } from 'svelte';
 import type { AuthContext } from '$lib/auth.svelte';
 import { logError } from '$lib/logger';
 
-const DEMO_EMAIL = 'demo@canutin.com';
+export const DEMO_EMAIL = 'demo@canutin.com';
 const DEMO_PASSWORD = '123qweasdzxc';
 
 export class DemoContext {
