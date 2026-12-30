@@ -33,7 +33,7 @@ test('settings switches language only after clicking Save and persists after rel
 	await expect(page.getByLabel('Idioma')).toContainText('Español');
 	await expect(page.getByRole('button', { name: 'Guardar' })).toBeDisabled();
 
-	await goToPageViaSidebar(page, 'AI agents');
+	await goToPageViaSidebar(page, 'API & Agents');
 	await expect(page.getByLabel('Habilidad')).toBeVisible();
 
 	await page.reload();
@@ -175,17 +175,19 @@ test('settings shows the latest released version alongside the installed one', a
 	await expect(page.getByLabel('Latest version')).toHaveValue(latestVersion);
 });
 
-test('the AI agents tab copies the skill URL', async ({ page, isMobile }) => {
+test('the API & Agents tab copies the skill URL', async ({ page, isMobile }) => {
 	// Only the desktop project is granted clipboard access; WebKit has no clipboard permissions
 	test.skip(isMobile, 'clipboard permissions are Chromium-only');
 	const user = await seedUser('ines');
 
 	await page.goto('/');
 	await signIn(page, user.email);
-	await goToPageViaSidebar(page, 'AI agents');
+	await goToPageViaSidebar(page, 'API & Agents');
 
 	const url = page.getByLabel('Skill');
 	await expect(url).toHaveValue(/\/api\/canutin\/skill$/);
+	await expect(url).toHaveAttribute('type', 'text');
+	await expect(page.getByRole('button', { name: 'Show' })).not.toBeVisible();
 
 	await page.getByRole('button', { name: 'Copy' }).click();
 	await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();

@@ -72,7 +72,7 @@
 			// The shared request key cancels an older load, so its answer can't replace a newer one
 			const { items } = await pb.authedClient.send<{ items: ApiKey[] }>('/api/canutin/keys', {
 				method: 'GET',
-				requestKey: 'settingsAgents:list'
+				requestKey: 'settingsApi:list'
 			});
 			// The SDK turns a success whose body was cut short into an empty object
 			if (!Array.isArray(items)) throw new Error('The answer holds no list of keys');
@@ -82,7 +82,7 @@
 			if (error instanceof ClientResponseError && error.isAbort) return;
 			// A list that may be out of date can't be trusted to show which keys still work
 			hasFailed = true;
-			pb.handleConnectionError(error, 'settingsAgents', 'load_keys');
+			pb.handleConnectionError(error, 'settingsApi', 'load_keys');
 		}
 		isLoading = false;
 	}
@@ -112,7 +112,7 @@
 			if (error instanceof ClientResponseError && error.isAbort) return;
 			// Someone else may have signed in while the request was failing
 			if (pb.authedClient.authStore.record?.id !== userId) return;
-			logError('settingsAgents', 'create_key', error);
+			logError('settingsApi', 'create_key', error);
 			if (error instanceof ClientResponseError && error.status >= 400 && error.status < 500) {
 				toast.error(m.settings_api_keys_create_failed());
 				return;
@@ -141,7 +141,7 @@
 				await loadKeys();
 				return;
 			}
-			logError('settingsAgents', 'revoke_key', error);
+			logError('settingsApi', 'revoke_key', error);
 			toast.error(m.settings_api_keys_revoke_failed());
 		} finally {
 			isRevoking = false;
@@ -171,7 +171,7 @@
 				<Label for="agent-access-url" class="justify-start pr-0 md:justify-end"
 					>{m.settings_agent_access_url_label()}</Label
 				>
-				<CopyField id="agent-access-url" value={agentAccessUrl} />
+				<CopyField id="agent-access-url" value={agentAccessUrl} isSecret={false} />
 			</FormFieldRow>
 		</Fieldset>
 	</div>
@@ -379,7 +379,10 @@
 		</AlertDialog.Header>
 		<div class="space-y-1.5">
 			<Label for="key-secret">{m.settings_api_keys_secret_label()}</Label>
-			<CopyField id="key-secret" value={secret} />
+			<!-- Every key starts out hidden, even right after one that was shown -->
+			{#key secret}
+				<CopyField id="key-secret" value={secret} isSecret={true} />
+			{/key}
 		</div>
 		<AlertDialog.Footer>
 			<Button onclick={() => (secret = '')}>{m.settings_api_keys_secret_done()}</Button>

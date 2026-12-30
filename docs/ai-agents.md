@@ -6,7 +6,7 @@ This works with any agent that can fetch a URL and make HTTP requests, such as C
 
 ## Find your instructions URL
 
-Go to **Settings → AI agents**. The **Skill** field shows your server's instructions URL, which looks like:
+Go to **Settings → API & Agents**. The **Skill** field shows your server's instructions URL, which looks like:
 
 ```
 https://<your-canutin-host>/api/canutin/skill
@@ -18,7 +18,7 @@ The page behind that URL is generated on the fly from your server's actual datab
 
 An API key lets an agent or script use your data without knowing your password. Create a separate key for each one, so you can cut one off without affecting the others.
 
-1. Go to **Settings → AI agents** and find **New API key**.
+1. Go to **Settings → API & Agents** and find **New API key**.
 2. Give the key a name you'll recognize later, such as the tool that will use it.
 3. Choose its access. **Read only** can see your financial data but not change it. **Read and write** can also add, edit and delete financial data, and import transactions.
 4. Pick an expiry date if you want one. The key works through the end of that day in your time zone. Without a date, it works until you revoke it.
@@ -62,4 +62,4 @@ No key can sign in to Canutin, change your email or password, manage API keys, s
 
 Anyone who has a key can use it, so treat it like a password. Keep it in a secret store, never in a chat, a shared file, your code or a web address.
 
-**Settings → AI agents** lists your keys and when each one was last used. To cut one off, select **Revoke** next to it. It stops working right away, and everything else stays connected. Changing your password doesn't revoke your keys.
+**Settings → API & Agents** lists your keys and when each one was last used. To cut one off, select **Revoke** next to it. It stops working right away, and everything else stays connected. Changing your password doesn't revoke your keys.

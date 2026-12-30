@@ -49,7 +49,7 @@ test('an API key is shown once, works in a script and stops working when revoked
 	const ximena = await seedUser('ximena');
 	await page.goto('/');
 	await signIn(page, ximena.email);
-	await goToPageViaSidebar(page, 'AI agents');
+	await goToPageViaSidebar(page, 'API & Agents');
 	const createButton = page.getByRole('button', { name: 'Create key' });
 	const secretDialog = page.getByRole('alertdialog', { name: 'Copy your API key now' });
 	const keyRow = page.getByRole('row', { name: 'Budget script' });
@@ -72,6 +72,7 @@ test('an API key is shown once, works in a script and stops working when revoked
 		const copied = await page.evaluate(() => navigator.clipboard.readText());
 		expect(copied === secret).toBe(true);
 	}
+	await expect(secretDialog.getByLabel('API key')).toHaveAttribute('type', 'password');
 
 	// Escape would lose the key for good, so only the button closes the dialog
 	await page.keyboard.press('Escape');
@@ -119,13 +120,43 @@ test('an API key is shown once, works in a script and stops working when revoked
 	expect((await listAccounts(secret)).status).toBe(401);
 });
 
+test('a new API key stays hidden until it is shown', async ({ page }) => {
+	const leocadia = await seedUser('leocadia');
+	await page.goto('/');
+	await signIn(page, leocadia.email);
+	await goToPageViaSidebar(page, 'API & Agents');
+	const secretDialog = page.getByRole('alertdialog', { name: 'Copy your API key now' });
+	const field = secretDialog.getByLabel('API key');
+	const showButton = secretDialog.getByRole('button', { name: 'Show' });
+	const hideButton = secretDialog.getByRole('button', { name: 'Hide' });
+
+	// The first key is left showing, which must not carry over to the second
+	for (const name of ['Budget script', 'Tax script']) {
+		await page.getByLabel('Name').fill(name);
+		await page.getByRole('button', { name: 'Create key' }).click();
+		await takeSecret(page);
+		await expect(field).toHaveAttribute('type', 'password');
+		await expect(hideButton).not.toBeVisible();
+
+		await showButton.click();
+		await expect(field).toHaveAttribute('type', 'text');
+		await hideButton.click();
+		await expect(field).toHaveAttribute('type', 'password');
+		await showButton.click();
+		await expect(field).toHaveAttribute('type', 'text');
+
+		await secretDialog.getByRole('button', { name: "I've copied it" }).click();
+		await expect(secretDialog).not.toBeVisible();
+	}
+});
+
 test('an API key can be given write access and an expiry date', async ({ page }) => {
 	const bruno = await seedUser('bruno');
 	const expiresOn = format(addDays(new Date(), 30), 'yyyy-MM-dd');
 	const name = 'Statement importer on the family computer in the home office upstairs';
 	await page.goto('/');
 	await signIn(page, bruno.email);
-	await goToPageViaSidebar(page, 'AI agents');
+	await goToPageViaSidebar(page, 'API & Agents');
 	await expect(page.getByLabel('Access')).toContainText('Read only');
 
 	await page.getByLabel('Name').fill(name);
@@ -168,7 +199,7 @@ test('an unusable expiry date never becomes a key that works until revoked', asy
 	const sunniva = await seedUser('sunniva');
 	await page.goto('/');
 	await signIn(page, sunniva.email);
-	await goToPageViaSidebar(page, 'AI agents');
+	await goToPageViaSidebar(page, 'API & Agents');
 	const expires = page.getByLabel('Expires');
 	const createButton = page.getByRole('button', { name: 'Create key' });
 	await page.getByLabel('Name').fill('Budget script');
@@ -206,7 +237,7 @@ test('a key whose answer was lost shows up so that it can be revoked', async ({ 
 	const odalric = await seedUser('odalric');
 	await page.goto('/');
 	await signIn(page, odalric.email);
-	await goToPageViaSidebar(page, 'AI agents');
+	await goToPageViaSidebar(page, 'API & Agents');
 	const keyRow = page.getByRole('row', { name: 'Budget script' });
 	await expect(page.getByText('No API keys yet')).toBeVisible();
 
@@ -251,7 +282,7 @@ test('a key whose answer was cut short is treated like one whose answer was lost
 	const eulalie = await seedUser('eulalie');
 	await page.goto('/');
 	await signIn(page, eulalie.email);
-	await goToPageViaSidebar(page, 'AI agents');
+	await goToPageViaSidebar(page, 'API & Agents');
 	const keyRow = page.getByRole('row', { name: 'Budget script' });
 	await expect(page.getByText('No API keys yet')).toBeVisible();
 
@@ -288,7 +319,7 @@ test('a revocation on its way cannot be cancelled or overtaken by another', asyn
 	}
 	await page.goto('/');
 	await signIn(page, thyra.email);
-	await goToPageViaSidebar(page, 'AI agents');
+	await goToPageViaSidebar(page, 'API & Agents');
 	const budgetRow = page.getByRole('row', { name: 'Budget script' });
 	const taxRow = page.getByRole('row', { name: 'Tax script' });
 	const dialog = page.getByRole('alertdialog', { name: 'Revoke Budget script?' });
@@ -341,7 +372,7 @@ test('a new API key is never shown to whoever uses the browser next', async ({ p
 	const hugo = await seedUser('hugo');
 	await page.goto('/');
 	await signIn(page, cordelia.email);
-	await goToPageViaSidebar(page, 'AI agents');
+	await goToPageViaSidebar(page, 'API & Agents');
 	const secretDialog = page.getByRole('alertdialog', { name: 'Copy your API key now' });
 	await page.getByLabel('Name').fill('Cordelia laptop');
 	await page.getByRole('button', { name: 'Create key' }).click();
@@ -390,7 +421,7 @@ test('API keys that fail to load are not mistaken for having none', async ({ pag
 	await page.route('**/api/canutin/keys', (route) => route.fulfill({ status: 500, json: {} }));
 	await page.goto('/');
 	await signIn(page, anselm.email);
-	await goToPageViaSidebar(page, 'AI agents');
+	await goToPageViaSidebar(page, 'API & Agents');
 	await expect(page.getByText("Couldn't load your API keys")).toBeVisible();
 	await expect(page.getByText('No API keys yet')).not.toBeVisible();
 
@@ -414,7 +445,7 @@ test('the shared demo account explains why it has no API keys', async ({ page })
 	await page.getByRole('link', { name: 'Try the demo' }).click();
 	await expect(page.getByRole('button', { name: 'Toggle Sidebar' })).toBeVisible();
 
-	await goToPageViaSidebar(page, 'AI agents');
+	await goToPageViaSidebar(page, 'API & Agents');
 	await expect(page.getByText("so it can't have API keys")).toBeVisible();
 	await expect(page.getByLabel('Skill')).toHaveValue(/\/api\/canutin\/skill$/);
 	await expect(page.getByText('New API key')).not.toBeVisible();

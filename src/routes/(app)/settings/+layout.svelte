@@ -7,13 +7,18 @@
 
 	const isImports = $derived(page.url.pathname.endsWith('/imports'));
 	const isConnections = $derived(page.url.pathname.endsWith('/connections'));
-	const isAgents = $derived(page.url.pathname.endsWith('/agents'));
+	const isApi = $derived(page.url.pathname.endsWith('/api'));
 
 	const subNavItems = $derived([
 		{
 			label: m.nav_general(),
 			href: resolve('/settings'),
-			active: !isImports && !isConnections && !isAgents
+			active: !isImports && !isConnections && !isApi
+		},
+		{
+			label: m.settings_agent_access_section_title(),
+			href: resolve('/settings/api'),
+			active: isApi
 		},
 		{
 			label: m.settings_imports_section_title(),
@@ -24,11 +29,6 @@
 			label: m.settings_connections_nav_title(),
 			href: resolve('/settings/connections'),
 			active: isConnections
-		},
-		{
-			label: m.settings_agent_access_section_title(),
-			href: resolve('/settings/agents'),
-			active: isAgents
 		}
 	]);
 
@@ -37,7 +37,7 @@
 			? m.settings_imports_section_title()
 			: isConnections
 				? m.settings_connections_nav_title()
-				: isAgents
+				: isApi
 					? m.settings_agent_access_section_title()
 					: null
 	);
