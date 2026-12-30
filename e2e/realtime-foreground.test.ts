@@ -67,6 +67,13 @@ function connectionStates(page: Page) {
 	);
 }
 
+function waitForAbortedSubscription(page: Page) {
+	return page.waitForEvent(
+		'requestfailed',
+		(request) => request.url().endsWith('/api/realtime') && request.method() === 'POST'
+	);
+}
+
 // Waits until the server accepts this user's subscription, and then for a load that started afterwards. Only an event can bring in a change made after that.
 function waitForCatchUp(page: Page, userId: string, collection: string) {
 	let subscribedAt = Infinity;
@@ -258,6 +265,7 @@ test('live updates recover when reconnecting after a session renewal fails', asy
 	const maribelPB = await getUserPB(maribel.email);
 
 	await captureRenewalTimer(page);
+	await trackRealtime(page, 'accountBalances/*');
 	await page.goto('/');
 	await Promise.all([
 		page.waitForResponse(
@@ -269,6 +277,8 @@ test('live updates recover when reconnecting after a session renewal fails', asy
 	]);
 	const netWorth = page.getByRole('region', { name: 'Net worth' });
 	await expect(netWorth).toContainText('$1,500');
+
+	expect(await connectionStates(page)).toEqual([1]);
 
 	// The server repeats a token renewed within the same second, so answer with one that differs
 	const admin = await getAdminPB();
@@ -286,6 +296,8 @@ test('live updates recover when reconnecting after a session renewal fails', asy
 		page.waitForEvent('requestfailed', (request) => request.url().endsWith('/api/realtime')),
 		renewSession(page)
 	]);
+
+	expect((await connectionStates(page))[0]).toBe(2);
 
 	// This change lands before live updates are back
 	await maribelPB.collection('accountBalances').update(balance.id, { value: 2750 });
@@ -587,32 +599,53 @@ for (const status of [404, 503]) {
 	});
 }
 
-test('a connection the server never confirms is replaced', async ({ page }) => {
-	const evander = await seedUser('evander');
-	await trackRealtime(page, 'accountBalances/*');
-	let isFirstSubscription = true;
-	await page.route('**/api/realtime', async (route) => {
-		if (route.request().method() !== 'POST' || !isFirstSubscription) return route.continue();
-		isFirstSubscription = false;
-	});
-	await page.clock.install();
-	await page.goto('/');
-	await Promise.all([
-		page.waitForRequest(
-			(request) => request.url().endsWith('/api/realtime') && request.method() === 'POST'
-		),
-		signIn(page, evander.email)
-	]);
+for (const reason of ['15 seconds', 'a new token']) {
+	test(`an unanswered connection is dropped after ${reason}`, async ({ page }) => {
+		const evander = await seedUser('evander');
+		await trackRealtime(page, 'accountBalances/*');
+		let isFirstSubscription = true;
+		await page.route('**/api/realtime', async (route) => {
+			if (route.request().method() !== 'POST' || !isFirstSubscription) return route.continue();
+			isFirstSubscription = false;
+		});
+		await page.clock.install();
+		await page.goto('/');
+		await Promise.all([
+			page.waitForRequest(
+				(request) => request.url().endsWith('/api/realtime') && request.method() === 'POST'
+			),
+			signIn(page, evander.email)
+		]);
 
-	// A slow answer gets most of 15 seconds before the connection counts as lost
-	await page.clock.fastForward(10_000);
-	expect(await connectionStates(page)).toEqual([1]);
-	await Promise.all([
-		waitForCatchUp(page, evander.id, 'latestAccountBalances'),
-		page.clock.fastForward(5_000)
-	]);
-	expect(await connectionStates(page)).toEqual([2, 1]);
-});
+		const dropped = Promise.all([
+			waitForAbortedSubscription(page),
+			waitForCatchUp(page, evander.id, 'latestAccountBalances')
+		]);
+		if (reason === '15 seconds') {
+			await page.clock.fastForward(10_000);
+			expect(await connectionStates(page)).toEqual([1]);
+			await page.clock.fastForward(5_000);
+			await dropped;
+		} else {
+			// Reaches the page as a renewal in another tab would
+			const admin = await getAdminPB();
+			const { authStore } = await admin.collection('users').impersonate(evander.id, 3600);
+			await page.evaluate(
+				(newValue) => {
+					localStorage.setItem('pocketbase_auth', newValue);
+					window.dispatchEvent(new StorageEvent('storage', { key: 'pocketbase_auth', newValue }));
+				},
+				JSON.stringify({ token: authStore.token, record: authStore.record })
+			);
+			await dropped;
+			await expect(page.getByText('Lost connection to live updates')).not.toBeVisible();
+		}
+
+		// The aborted request must not replace the new connection, which would happen after two seconds
+		await page.clock.fastForward(2000);
+		expect(await connectionStates(page)).toEqual([2, 1]);
+	});
+}
 
 test('moving between pages quickly keeps the same live updates', async ({ page }) => {
 	const odalys = await seedUser('odalys');
@@ -647,7 +680,7 @@ test('moving between pages quickly keeps the same live updates', async ({ page }
 		description: 'Wedding cake',
 		value: 600
 	});
-	await expect(income).not.toContainText('$0');
+	await expect(income).toContainText('$100');
 	expect(await realtimeRecords(page)).toHaveLength(1);
 	expect(await connectionStates(page)).toEqual([1]);
 	expect(requests).toBe(0);
@@ -687,7 +720,7 @@ test('a page that was left loads nothing until it is reopened', async ({ page })
 	await page.clock.fastForward(1000);
 
 	await followSidebarLink(page, 'The big picture');
-	await expect(page.getByRole('region', { name: 'Income per month' })).not.toContainText('$0');
+	await expect(page.getByRole('region', { name: 'Income per month' })).toContainText('$100');
 	expect(loads).toBe(1);
 });
 
@@ -723,26 +756,19 @@ test('live updates stop at logout and start for the next login while still conne
 	});
 	const lucianPB = await getUserPB(lucian.email);
 
-	// The server accepts Ysolde's subscription, but its answer only arrives once Lucian has logged in
+	// The server accepts Ysolde's subscription, but its answer never arrives
 	await trackRealtime(page, 'accountBalances/*');
 	let accept = () => {};
 	const accepted = new Promise<void>((resolve) => {
 		accept = resolve;
 	});
-	let release = () => {};
-	const gate = new Promise<void>((resolve) => {
-		release = resolve;
-	});
 	let isFirstSubscription = true;
 	await page.route('**/api/realtime', async (route) => {
 		if (route.request().method() !== 'POST' || !isFirstSubscription) return route.continue();
 		isFirstSubscription = false;
-		const response = await route.fetch();
+		await route.fetch();
 		accept();
-		await gate;
-		await route.fulfill({ response });
 	});
-	await page.clock.install();
 	await page.goto('/');
 	await signIn(page, ysolde.email);
 	await accepted;
@@ -751,9 +777,9 @@ test('live updates stop at logout and start for the next login while still conne
 	await ysoldePB.collection('accountBalances').update(ysoldeBalance.id, { value: 7200 });
 	await expect(netWorth).toContainText('$7,200');
 
-	// Logging out alone closes her connection
+	// Logging out alone closes her connection and gives up on the answer
 	expect(await connectionStates(page)).toEqual([1]);
-	await logOut(page);
+	await Promise.all([waitForAbortedSubscription(page), logOut(page)]);
 	await expect(page.getByRole('button', { name: 'Log in', exact: true })).toBeVisible();
 	expect(await connectionStates(page)).toEqual([2]);
 	await ysoldePB.collection('accountBalances').update(ysoldeBalance.id, { value: 7300 });
@@ -763,10 +789,6 @@ test('live updates stop at logout and start for the next login while still conne
 		signIn(page, lucian.email)
 	]);
 	await expect(netWorth).toContainText('$240');
-	await Promise.all([
-		page.waitForResponse((response) => response.url().endsWith('/api/realtime') && response.ok()),
-		release()
-	]);
 
 	// The server sends events in order, so any of hers would have arrived before his
 	await ysoldePB.collection('accountBalances').update(ysoldeBalance.id, { value: 7400 });
@@ -775,7 +797,5 @@ test('live updates stop at logout and start for the next login while still conne
 	await expect
 		.poll(async () => (await realtimeRecords(page)).map(({ value }) => value))
 		.toEqual([7200, 460]);
-	// Her late answer must not replace his connection, which would happen after two seconds
-	await page.clock.fastForward(2000);
 	expect(await connectionStates(page)).toEqual([2, 1]);
 });

@@ -18,6 +18,7 @@ enum ToastId {
 
 const REALTIME_RETRY_MS = 2000;
 const REALTIME_CONNECT_TIMEOUT_MS = 15000;
+const REALTIME_REQUEST_KEY = 'realtime';
 
 // Every collection a store watches. Each connection asks for all of them once, so moving between
 // pages never touches it.
@@ -110,9 +111,7 @@ export class PocketBaseContext {
 	// PocketBase's documented protocol: the server names the connection in its first event, and starts
 	// sending changes once a request with that name has listed the topics.
 	private connectRealtime(isRetry: boolean) {
-		clearTimeout(this._realtimeTimer);
-		this._realtime?.close();
-		this._realtime = null;
+		this.closeRealtime();
 		if (!this.authedClient.authStore.token) return;
 
 		const source = new EventSource(this.authedClient.buildURL('/api/realtime'));
@@ -126,9 +125,7 @@ export class PocketBaseContext {
 				if (isRetry) logError('realtime', 'connect', error);
 				else this.handleSubscriptionError(error, 'realtime', 'connect');
 			}
-			source.close();
-			this._realtime = null;
-			clearTimeout(this._realtimeTimer);
+			this.closeRealtime();
 			this._realtimeTimer = setTimeout(() => this.connectRealtime(true), REALTIME_RETRY_MS);
 		};
 		this._realtimeTimer = setTimeout(
@@ -144,7 +141,7 @@ export class PocketBaseContext {
 						clientId: event.lastEventId,
 						subscriptions: REALTIME_COLLECTIONS.map((collection) => `${collection}/*`)
 					},
-					requestKey: null
+					requestKey: REALTIME_REQUEST_KEY
 				})
 				.then(() => {
 					if (source !== this._realtime) return;
@@ -159,6 +156,14 @@ export class PocketBaseContext {
 					if (collections.includes(collection)) sync.invalidate();
 			});
 		}
+	}
+
+	private closeRealtime() {
+		clearTimeout(this._realtimeTimer);
+		this._realtime?.close();
+		this._realtime = null;
+		// Closing the connection leaves its subscription request waiting for an answer
+		this.authedClient.cancelRequest(REALTIME_REQUEST_KEY);
 	}
 
 	// Events are never replayed, so once they start again every store may have missed some

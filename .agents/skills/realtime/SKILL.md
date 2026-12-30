@@ -99,7 +99,8 @@ correctness.
 - **Error, refused subscription, or 15 seconds without an accepted one → replaced after 2 seconds**, for as
   long as someone is signed in. Browsers disagree on which errors they reconnect after, so the app always
   does it. The server also ends a connection that has been quiet for 5 minutes.
-- **Anything late from a replaced connection is ignored**: compare its `EventSource` with the current one.
+- **Closing a connection also cancels its subscription request**, and anything late from it is ignored:
+  compare its `EventSource` with the current one.
 - **`window` `online` while visible → mark every registered store stale and retry**, resetting
   backoff. A silent socket can miss events without marking any store stale.
 - **`document` `visibilitychange` → visible → same.** Returning to the app always fetches a fresh
