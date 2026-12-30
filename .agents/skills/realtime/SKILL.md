@@ -45,7 +45,8 @@ when the user changes, so a store never handles a user change itself. `src/lib/s
 `src/lib/realtime-sync.ts` holds the one canonical helper, `StaleSync`.
 
 1. **Register before the initial fetch.** Call `pb.registerRealtimeSync(sync, collections)` in the
-   constructor, then issue the first refresh.
+   constructor, then issue the first refresh. Registering only routes events: every connection already
+   asks for everything in `REALTIME_COLLECTIONS`, so a collection new to realtime goes there first.
 2. **Name every collection that can change the snapshot.** Any event on them marks the store stale and
    schedules the refetch on the shared 200ms trailing debounce, so bursts coalesce. Views emit no events;
    name their base collection. Include `accountShares` when access to an account decides which rows are
@@ -65,8 +66,7 @@ when the user changes, so a store never handles a user change itself. `src/lib/s
    fresh snapshot. Never upsert, merge, or read `e.record` into state. Deletes and cascades are handled
    for free — the removed rows are simply absent from the next snapshot.
 6. **Complete dispose.** `dispose()` calls `pb.unregisterRealtimeSync(sync)`, which supersedes any run in
-   flight and removes only that store's own listeners. Another store, or the next user's, may be watching
-   the same topic.
+   flight and stops routing events to that store.
 7. **`isLoading` covers only the first load.** It starts `true` and turns `false` on the guarded commit;
    invalidations refetch silently.
 
@@ -75,33 +75,31 @@ successful run clears the stale flag just like a scheduled one.
 
 ## Connection recovery
 
-Reference: `src/lib/pocketbase.svelte.ts` (`registerRealtimeSync`, `probeBackend`).
+Reference: `src/lib/pocketbase.svelte.ts` (`connectRealtime`, `probeBackend`).
+
+The SDK owns sessions and requests; the app owns the one `EventSource`. SDK 0.30.0 keeps connections and
+subscriptions it cannot be told to drop, so stores never call its `subscribe`. Setup follows PocketBase's
+protocol: the server names the connection in `PB_CONNECT`, then one POST with that name lists every topic.
 
 **EventSource has no liveness detection.** A dropped network or a slept laptop routinely leaves the
-socket in `readyState === OPEN` forever: no `error` event, no `onDisconnect`, no `PB_CONNECT`, and
-therefore no reconnect from the SDK — which only reconnects on a transport error or a saved session
-change. The socket can even keep delivering events while the network is down, and every refetch they
-schedule fails.
+socket in `readyState === OPEN` forever: no `error` event, and therefore no reconnect, which only an error
+or a new token causes. The socket can even keep delivering events while the network is down, and every
+refetch they schedule fails.
 
 That is why staleness is durable rather than trigger-driven: a failed refetch keeps the store marked
 stale and retries on its own backoff (first at ~1s, doubling, capped at 30s, paused while the tab is
 hidden). The registry's triggers only make convergence _faster_; none of them is load-bearing for
 correctness.
 
-- **`PB_CONNECT` → mark every registered store stale and retry.** Events are never replayed, so every new
-  connection means something may have been missed. That includes the first: a store loads without waiting
-  for the server to start sending events.
-- **Saved session changes → the SDK replaces the connection.** Every renewal, login and logout does
-  this, and the SDK gives up if that one attempt fails. `connectRealtime` joins the attempt and retries
-  every 2 seconds while anyone is signed in.
-- **User changes, logout included → the connection is closed at once.** The server keeps sending it the
-  previous user's events, and SDK 0.30.0 does not replace a connection that is still being set up.
-- **A connection that dropped while being set up → replaced after 2 seconds.** SDK 0.30.0 abandons it.
-- **A refused subscription → sent again every 2 seconds on the same connection**, then every store catches
-  up. The server refuses the whole request and keeps the topics it accepted before, so replacing the
-  connection would lose those. A 403 or 404 means the connection itself is no longer accepted: replace it.
-- **`PB_CONNECT` stays subscribed for the life of the page**, signed out included. In SDK 0.30.0, a
-  reconnect that finds no subscriptions never settles and blocks every later connection.
+- **Subscription accepted → mark every registered store stale and retry.** Events are never replayed, so
+  every new connection means something may have been missed. That includes the first: a store loads without
+  waiting for the server to start sending events.
+- **Token changes, in this tab or another → the connection is closed at once**, and replaced while someone
+  is signed in. The server keeps sending a connection the events of the user who subscribed on it.
+- **Error, refused subscription, or 15 seconds without an accepted one → replaced after 2 seconds**, for as
+  long as someone is signed in. Browsers disagree on which errors they reconnect after, so the app always
+  does it. The server also ends a connection that has been quiet for 5 minutes.
+- **Anything late from a replaced connection is ignored**: compare its `EventSource` with the current one.
 - **`window` `online` while visible → mark every registered store stale and retry**, resetting
   backoff. A silent socket can miss events without marking any store stale.
 - **`document` `visibilitychange` → visible → same.** Returning to the app always fetches a fresh
@@ -116,10 +114,10 @@ small `health.check` answers for every store, so a tick while the backend is dow
 instead of a doomed refetch per store. It is a **gate the retry awaits, not a latch** — marking a
 store stale is idempotent, so triggers arriving mid-round coalesce for free and none can be dropped.
 
-Testing this: dispatching an `error` event on the EventSource only exercises the SDK's own path — it
+Testing this: dispatching an `error` event on the EventSource only exercises the error path — it
 injects the very signal whose absence is the real-world failure. A genuine offline needs CDP
 (`Network.emulateNetworkConditions`); Playwright's `context.setOffline()` tears the socket down and
-so exercises the SDK path as well. Both cases are covered in `e2e/shared-records.test.ts`.
+so exercises the error path as well. Both cases are covered in `e2e/shared-records.test.ts`.
 `e2e/realtime-foreground.test.ts` covers missed events with no disconnect or failed refetch, so
 foreground and online recovery cannot rely on stores already being marked stale.
 
@@ -149,13 +147,14 @@ refetches, not one per row.
   follow-up refetch so the newer server state wins
 - **Swallowing a refresh failure** — a discarded refetch is exactly how a store goes quietly stale
   forever; let it throw so the sync keeps the flag and retries
-- **Treating a signal as correctness** — the SDK's reconnect never fires when the socket stays OPEN,
+- **Treating a signal as correctness** — the reconnect never fires when the socket stays OPEN,
   and `online` fires before the network works. Signals only mark and poke; the durable flag decides
-- **`realtime.unsubscribe()`** — kills ALL subscriptions; unsubscribe the specific collection topics
+- **Subscribing per page** — every change to a connection's topics is a request that can be refused or
+  answered late; route events in the client instead
 - **No debouncing** — causes UI flicker and excessive API calls during bulk operations
 
 ## See Also
 
 - [pocketbase.md](../pocketbase/SKILL.md) - Backend, Go hooks, API
 - [svelte5.md](../svelte5/SKILL.md) - Runes and reactivity
-- PocketBase JS SDK docs: Realtime subscriptions
+- [PocketBase realtime protocol](https://pocketbase.io/docs/api-realtime/)
