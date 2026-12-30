@@ -7,7 +7,6 @@ import {
 } from '../src/lib/pocketbase.schema';
 import {
 	DEFAULT_PASSWORD,
-	deleteUser,
 	DEMO_EMAIL,
 	getAdminPB,
 	getUserPB,
@@ -18,6 +17,7 @@ import {
 	seedAccountShare,
 	seedAsset,
 	seedAssetShare,
+	seedTransactionLabel,
 	seedUser
 } from './pocketbase.helpers';
 
@@ -318,10 +318,23 @@ test('a write key cannot revert a Plaid sync, while a session still can', async 
 		cursor: '',
 		lastSyncedAt: ''
 	});
-	expect(await recordExists('transactions', transaction.id)).toBe(false);
+	await expect(admin.collection('transactions').getOne(transaction.id)).rejects.toMatchObject({
+		status: 404
+	});
+
+	// Unlinking deletes the connection, so its past syncs hold no sync state and revert like any import
+	const pastSync = await admin.collection('importSessions').create({
+		label: 'Plaid: Fake bank',
+		owner: isaura.id,
+		connection: connection.id,
+		status: 'completed'
+	});
+	await admin.collection('plaidConnections').delete(connection.id);
+	const past = await send(secret, 'POST', '/api/canutin/import/revert', { sessionId: pastSync.id });
+	expect(past.status).toBe(200);
 });
 
-test('filter text that looks like a blocked field is only text', async () => {
+test('filters and sorts are judged by the fields they use, not by their text', async () => {
 	const jorunn = await seedUser('jorunn');
 	const name = `it's owner.email, "connection.status" & recipientEmail`;
 	const account = await seedAccount({
@@ -331,11 +344,11 @@ test('filter text that looks like a blocked field is only text', async () => {
 		balanceType: 'Checking'
 	});
 	const { secret } = await createKey((await getUserPB(jorunn.email)).authStore.token, 'read');
-	const search = (filter: string) =>
+	const search = (filter: string, sort: string) =>
 		send(
 			secret,
 			'GET',
-			`/api/collections/accounts/records?filter=${encodeURIComponent(filter)}&sort=-created,@random`
+			`/api/collections/accounts/records?${new URLSearchParams({ filter, sort }).toString()}`
 		);
 
 	for (const filter of [
@@ -343,14 +356,35 @@ test('filter text that looks like a blocked field is only text', async () => {
 		`name ~ "owner.email" // connection.status isn't read here`,
 		`(name ~ 'connection.status' && closed = null) || created > @now`
 	]) {
-		const response = await search(filter);
+		const response = await search(filter, '-created,@random');
 		expect(response.status, filter).toBe(200);
 		expect((await response.json()).items, filter).toMatchObject([{ id: account.id, name }]);
 	}
 
+	// PocketBase's date macros and special sorts are not field paths
+	expect((await search('created >= @yearStart && created <= @now', '-@rowid')).status).toBe(200);
+
+	// @request and @collection would reach past the collections an API key can use
+	for (const [filter, sort] of [
+		["@request.auth.email ~ '@'", ''],
+		["@request.auth.id:lower != ''", ''],
+		["@collection.users.email ~ '@'", ''],
+		["name != '' && @collection.plaidConnections.institutionName ?!= ''", ''],
+		["@collection.accountShares:other.recipientEmail ?!= ''", ''],
+		['', '@request.auth.email'],
+		['', '-created,-@collection.plaidConnections.institutionName'],
+		['', '@collection.accountShares.recipientEmail']
+	]) {
+		const response = await search(filter, sort);
+		expect(response.status, filter + sort).toBe(403);
+		expect((await response.json()).message, filter + sort).toBe(
+			'API keys cannot use this field or relation.'
+		);
+	}
+
 	// A real path is still refused beside such text, and an unreadable filter never runs
-	expect((await search(`name ~ 'owner.email' && connection.status = 'ok'`)).status).toBe(403);
-	expect((await search(`name ~ 'owner.email`)).status).toBe(400);
+	expect((await search(`name ~ 'owner.email' && connection.status = 'ok'`, '')).status).toBe(403);
+	expect((await search(`name ~ 'owner.email`, '')).status).toBe(400);
 });
 
 test('a write key changes only what its owner can change', async () => {
@@ -428,8 +462,180 @@ test('a write key changes only what its owner can change', async () => {
 	expect(imported.status).toBe(200);
 	const { sessionId, transactions } = await imported.json();
 	expect(transactions.created).toBe(1);
+	const admin = await getAdminPB();
+	const dividend = await admin
+		.collection('transactions')
+		.getFirstListItem(`importSession='${sessionId}'`);
 	const reverted = await send(secret, 'POST', '/api/canutin/import/revert', { sessionId });
 	expect(reverted.status).toBe(200);
+	expect(await reverted.json()).toEqual({ sessionId, deleted: 1 });
+	await expect(admin.collection('transactions').getOne(dividend.id)).rejects.toMatchObject({
+		status: 404
+	});
+	await expect(admin.collection('importSessions').getOne(sessionId)).resolves.toMatchObject({
+		status: 'rolled_back'
+	});
+});
+
+test('records keep their owner whether a session or a key edits them', async () => {
+	const lioba = await seedUser('lioba');
+	const wendel = await seedUser('wendel');
+	const account = await seedAccount({
+		name: 'Checking',
+		owner: lioba.id,
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		balanceType: 'Checking'
+	});
+	const asset = await seedAsset({
+		name: 'Piano',
+		owner: lioba.id,
+		balanceGroup: AssetsBalanceGroupOptions.OTHER,
+		balanceType: 'Instrument'
+	});
+	const label = await seedTransactionLabel({ name: 'Music', owner: lioba.id });
+	const session = (await getUserPB(lioba.email)).authStore.token;
+	const { secret } = await createKey(session, 'write');
+	const admin = await getAdminPB();
+
+	for (const token of [session, secret]) {
+		for (const [collection, id] of [
+			['accounts', account.id],
+			['assets', asset.id],
+			['balanceTypes', account.balanceType],
+			['transactionLabels', label.id]
+		]) {
+			const path = `/api/collections/${collection}/records/${id}`;
+			expect((await send(token, 'PATCH', path, { owner: wendel.id })).status, path).toBe(400);
+			const edited = await send(token, 'PATCH', path, { owner: lioba.id, name: 'Renamed' });
+			expect(edited.status, path).toBe(200);
+			expect(await admin.collection(collection).getOne(id)).toMatchObject({ owner: lioba.id });
+		}
+	}
+});
+
+test('a write key cannot delete an account or asset along with its bank link or shares', async () => {
+	const ottokar = await seedUser('ottokar');
+	const fenna = await seedUser('fenna');
+	const admin = await getAdminPB();
+	const connection = await admin
+		.collection('plaidConnections')
+		.create({ owner: ottokar.id, itemId: 'fake-item' });
+	const newAccount = (name: string) =>
+		seedAccount({
+			name,
+			owner: ottokar.id,
+			balanceGroup: AccountsBalanceGroupOptions.CASH,
+			balanceType: 'Checking'
+		});
+	const newAsset = (name: string) =>
+		seedAsset({
+			name,
+			owner: ottokar.id,
+			balanceGroup: AssetsBalanceGroupOptions.OTHER,
+			balanceType: 'Vehicle'
+		});
+	const linked = await newAccount('Linked');
+	await admin.collection('accounts').update(linked.id, { connection: connection.id });
+	// Unlinking keeps the bank's account ID so that the account can be matched again
+	const unlinked = await newAccount('Unlinked');
+	await admin.collection('accounts').update(unlinked.id, { externalId: 'fake-checking' });
+	const sharedAccount = await newAccount('Shared');
+	const sharedAsset = await newAsset('Shared van');
+	const share = {
+		recipient: fenna.id,
+		recipientEmail: fenna.email,
+		grantedBy: ottokar.id,
+		accessRole: 'VIEWER',
+		perspective: 'NORMAL',
+		includeInNetWorth: true
+	} as const;
+	const accountShare = await seedAccountShare({ account: sharedAccount.id, ...share });
+	const assetShare = await seedAssetShare({ asset: sharedAsset.id, ...share });
+	const plainAccount = await newAccount('Plain');
+	const plainAsset = await newAsset('Plain van');
+
+	const session = (await getUserPB(ottokar.email)).authStore.token;
+	const { secret } = await createKey(session, 'write');
+	const remove = async (token: string, collection: string, id: string) =>
+		(await send(token, 'DELETE', `/api/collections/${collection}/records/${id}`)).status;
+	const kept = [
+		['accounts', linked.id],
+		['accounts', unlinked.id],
+		['accounts', sharedAccount.id],
+		['assets', sharedAsset.id]
+	];
+	for (const [collection, id] of kept) {
+		const before = await admin.collection(collection).getOne(id);
+		expect(await remove(secret, collection, id), before.name).toBe(403);
+		expect(await admin.collection(collection).getOne(id)).toEqual(before);
+	}
+	expect(await admin.collection('accountShares').getOne(accountShare.id)).toEqual(accountShare);
+	expect(await admin.collection('assetShares').getOne(assetShare.id)).toEqual(assetShare);
+
+	expect(await remove(secret, 'accounts', plainAccount.id)).toBe(204);
+	expect(await remove(secret, 'assets', plainAsset.id)).toBe(204);
+	for (const [collection, id] of kept) {
+		expect(await remove(session, collection, id)).toBe(204);
+	}
+	await expect(admin.collection('accountShares').getOne(accountShare.id)).rejects.toMatchObject({
+		status: 404
+	});
+});
+
+test('a write key reverts an import only while nothing it created is linked or shared', async () => {
+	const tancred = await seedUser('tancred');
+	const ysabel = await seedUser('ysabel');
+	const admin = await getAdminPB();
+	const session = (await getUserPB(tancred.email)).authStore.token;
+	const { secret } = await createKey(session, 'write');
+	const imported = await send(secret, 'POST', '/api/canutin/import', {
+		sessionLabel: 'statement',
+		accounts: [{ name: 'Imported', balanceGroup: 'CASH', balanceType: 'Checking' }],
+		assets: [{ name: 'Boat', balanceGroup: 'OTHER', balanceType: 'Vehicle' }],
+		transactions: [{ accountName: 'Imported', date: '2026-02-01', description: 'Fuel', value: -5 }]
+	});
+	const { sessionId } = await imported.json();
+	const owned = { filter: `importSession='${sessionId}'` };
+	const account = await admin.collection('accounts').getFirstListItem(owned.filter);
+	const asset = await admin.collection('assets').getFirstListItem(owned.filter);
+	const share = {
+		recipient: ysabel.id,
+		recipientEmail: ysabel.email,
+		grantedBy: tancred.id,
+		accessRole: 'VIEWER',
+		perspective: 'NORMAL',
+		includeInNetWorth: true
+	} as const;
+	const snapshot = () =>
+		Promise.all([
+			admin.collection('importSessions').getOne(sessionId),
+			...(['accounts', 'assets', 'transactions'] as const).map((collection) =>
+				admin.collection(collection).getFullList(owned)
+			),
+			admin.collection('accountShares').getFullList({ filter: `grantedBy='${tancred.id}'` }),
+			admin.collection('assetShares').getFullList({ filter: `grantedBy='${tancred.id}'` })
+		]);
+	const refuses = async () => {
+		const before = await snapshot();
+		const response = await send(secret, 'POST', '/api/canutin/import/revert', { sessionId });
+		expect(response.status).toBe(403);
+		expect(await snapshot()).toEqual(before);
+	};
+
+	await admin.collection('accounts').update(account.id, { externalId: 'fake-checking' });
+	await refuses();
+	await admin.collection('accounts').update(account.id, { externalId: '' });
+	const accountShare = await seedAccountShare({ account: account.id, ...share });
+	await refuses();
+	await admin.collection('accountShares').delete(accountShare.id);
+	const assetShare = await seedAssetShare({ asset: asset.id, ...share });
+	await refuses();
+	await admin.collection('assetShares').delete(assetShare.id);
+
+	const reverted = await send(secret, 'POST', '/api/canutin/import/revert', { sessionId });
+	expect(await reverted.json()).toEqual({ sessionId, deleted: 3 });
+	const [, ...remaining] = await snapshot();
+	expect(remaining).toEqual([[], [], [], [], []]);
 });
 
 test('a write key cannot reach credentials, keys, shares, Plaid or live updates', async () => {
@@ -573,9 +779,12 @@ test('unknown, expired and orphaned keys are rejected on the next request', asyn
 	await admin.collection('users').update(anselm.id, { password, passwordConfirm: password });
 	expect(await status(session, accounts)).toBe(401);
 	expect(await status(orphaned.secret, accounts)).toBe(200);
-	await deleteUser(anselm.id);
+	await admin.collection('users').delete(anselm.id);
+	await expect(admin.collection('users').getOne(anselm.id)).rejects.toMatchObject({ status: 404 });
 	expect(await status(orphaned.secret, accounts)).toBe(401);
-	expect(await recordExists('apiKeys', orphaned.id)).toBe(false);
+	await expect(admin.collection('apiKeys').getOne(orphaned.id)).rejects.toMatchObject({
+		status: 404
+	});
 });
 
 test('stored keys are out of reach for sessions, relations and live updates', async () => {

@@ -243,6 +243,7 @@ func main() {
 
 	app.OnRecordCreateRequest("accounts").BindFunc(validateAPIKeyAccountWrite)
 	app.OnRecordUpdateRequest("accounts").BindFunc(validateAPIKeyAccountWrite)
+	app.OnRecordDeleteRequest("accounts", "assets").BindFunc(validateAPIKeyDeleteRequest)
 	app.OnRecordEnrich("accountShares", "assetShares").BindFunc(hideShareEmailFromAPIKey)
 
 	// NOTE: blocks creating or editing a balance/transaction on a closed account. Request-bound
@@ -287,7 +288,9 @@ func main() {
 		}
 		return e.Next()
 	})
-	app.OnRecordUpdateRequest("currencies").BindFunc(validateOwnerImmutableUserUpdate)
+	app.OnRecordUpdateRequest(
+		"accounts", "assets", "balanceTypes", "currencies", "transactionLabels",
+	).BindFunc(validateOwnerImmutableUserUpdate)
 
 	app.OnRecordValidate("currencies").BindFunc(func(e *core.RecordEvent) error {
 		if !e.Record.IsNew() && e.Record.Original().GetString("code") != e.Record.GetString("code") {

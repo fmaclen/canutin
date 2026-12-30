@@ -1237,9 +1237,10 @@ func handleRevert(app core.App, re *core.RequestEvent) error {
 	if session.GetString("status") == "rolled_back" {
 		return re.JSON(http.StatusBadRequest, map[string]string{"error": "Session already reverted"})
 	}
-	// Reverting a Plaid sync resets its connection, and API keys cannot manage Plaid
+	// Reverting a Plaid sync resets its connection, and API keys cannot manage Plaid. Unlinking deletes
+	// the connection and clears this relation, which leaves no sync state to protect.
 	if auth.GetString(apiKeyScopeField) != "" && session.GetString("connection") != "" {
-		return re.JSON(http.StatusForbidden, map[string]string{"error": "API keys cannot revert a Plaid sync"})
+		return re.ForbiddenError("API keys cannot revert a Plaid sync", nil)
 	}
 
 	revertingSessions.Store(body.SessionID, struct{}{})
@@ -1253,7 +1254,26 @@ func handleRevert(app core.App, re *core.RequestEvent) error {
 	// rows.
 	var reenqueueAfterCommit []string
 
+	var refusal error
 	err = app.RunInTransaction(func(txApp core.App) error {
+		if auth.GetString(apiKeyScopeField) != "" {
+			for _, coll := range []string{"accounts", "assets"} {
+				records, err := txApp.FindRecordsByFilter(coll,
+					"importSession = {:sid} && owner = {:owner}",
+					"", 0, 0,
+					map[string]any{"sid": body.SessionID, "owner": auth.Id},
+				)
+				if err != nil {
+					return err
+				}
+				for _, record := range records {
+					if refusal = checkAPIKeyDelete(txApp, auth, record); refusal != nil {
+						return refusal
+					}
+				}
+			}
+		}
+
 		affectedAccounts := map[string]struct{}{}
 		importedTransactions, err := txApp.FindRecordsByFilter("transactions",
 			"importSession = {:sid} && owner = {:owner}",
@@ -1366,6 +1386,9 @@ func handleRevert(app core.App, re *core.RequestEvent) error {
 		return nil
 	})
 
+	if refusal != nil {
+		return refusal
+	}
 	if err != nil {
 		return re.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Revert failed: %v", err)})
 	}

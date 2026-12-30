@@ -11,6 +11,7 @@ import (
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	validation "ganigeorgiev.com/pocketbase/ozzo-validation/v4"
+	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/search"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/security"
@@ -56,6 +57,10 @@ var apiKeyRoutes = map[string]bool{
 	"POST /api/canutin/import/revert":                       true,
 	"POST /api/canutin/securities/with-initial-transaction": true,
 }
+
+// Fields that tie an account to a bank. Unlinking clears only the connection, so the others mark an
+// account that can still be matched to its bank again.
+var bankLinkFields = []string{"connection", "externalId", "externalMask"}
 
 var backRelationRe = regexp.MustCompile(`^(\w+)_via_\w+$`)
 
@@ -161,7 +166,7 @@ func checkAPIKeyQuery(re *core.RequestEvent, collection *core.Collection) error 
 	if raw := query.Get(search.SortQueryParam); raw != "" {
 		for _, field := range search.ParseSortFromString(raw) {
 			// A refusal is recorded on the guard
-			_, _ = guard.Resolve(field.Name)
+			_, _ = field.BuildExpr(guard)
 		}
 	}
 	var filterErr error
@@ -190,12 +195,14 @@ func (g *apiKeyFieldGuard) UpdateQuery(*dbx.SelectQuery) error {
 	return nil
 }
 
+// Resolve only sees what PocketBase looks up as a field. It handles its date macros, @random and @rowid
+// itself, so a path starting with @ is @request or @collection, which can reach any collection.
 func (g *apiKeyFieldGuard) Resolve(path string) (*search.ResolverResult, error) {
 	segments := strings.Split(path, ".")
 	last := len(segments) - 1
 	// Drops modifiers such as ":lower"
 	field, _, _ := strings.Cut(segments[last], ":")
-	if field == "recipientEmail" || !g.reachable(segments[:last], false) {
+	if strings.HasPrefix(path, "@") || field == "recipientEmail" || !g.reachable(segments[:last], false) {
 		g.denied = true
 		return nil, errors.New("field is not available to API keys")
 	}
@@ -241,13 +248,63 @@ func hideShareEmailFromAPIKey(e *core.RecordEnrichEvent) error {
 // connection, which signed-in users do through ordinary account updates.
 func validateAPIKeyAccountWrite(e *core.RecordRequestEvent) error {
 	if e.Auth != nil && e.Auth.GetString(apiKeyScopeField) != "" {
-		for _, field := range []string{"connection", "externalId", "externalMask"} {
+		for _, field := range bankLinkFields {
 			if e.Record.GetString(field) != e.Record.Original().GetString(field) {
 				return e.ForbiddenError("API keys cannot change an account's bank connection", nil)
 			}
 		}
 	}
 	return e.Next()
+}
+
+// validateAPIKeyDeleteRequest checks and deletes in one transaction, on a fresh copy of the record, so
+// that a link or share added while the request runs is either seen here or has to wait for the delete.
+// PocketBase sends its response only after the transaction commits.
+func validateAPIKeyDeleteRequest(e *core.RecordRequestEvent) error {
+	if e.Auth == nil || e.Auth.GetString(apiKeyScopeField) == "" {
+		return e.Next()
+	}
+	app := e.App
+	defer func() { e.App = app }()
+	return app.RunInTransaction(func(txApp core.App) error {
+		record, err := txApp.FindRecordById(e.Collection, e.Record.Id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return e.NotFoundError("", err)
+		}
+		if err != nil {
+			return e.InternalServerError("Failed to check record", err)
+		}
+		if err := checkAPIKeyDelete(txApp, e.Auth, record); err != nil {
+			return err
+		}
+		e.App = txApp
+		return e.Next()
+	})
+}
+
+// checkAPIKeyDelete refuses to let an API key delete an account or asset that has a bank link or is
+// shared, because the link and the shares would disappear with it.
+func checkAPIKeyDelete(app core.App, auth, record *core.Record) error {
+	if auth == nil || auth.GetString(apiKeyScopeField) == "" {
+		return nil
+	}
+	shares, relation := "assetShares", "asset"
+	if record.Collection().Name == "accounts" {
+		shares, relation = "accountShares", "account"
+		for _, field := range bankLinkFields {
+			if record.GetString(field) != "" {
+				return apis.NewForbiddenError("API keys cannot delete an account with a bank connection", nil)
+			}
+		}
+	}
+	_, err := app.FindFirstRecordByData(shares, relation, record.Id)
+	if err == nil {
+		return apis.NewForbiddenError("API keys cannot delete a shared account or asset", nil)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return apis.NewInternalServerError("Failed to check shares", err)
+	}
+	return nil
 }
 
 func apiKeyMetadata(key *core.Record) map[string]any {
@@ -318,7 +375,11 @@ func createAPIKeyHandler(app core.App) func(*core.RequestEvent) error {
 		key.Set("expiresAt", expiresAt)
 		key.Set("digest", security.SHA256(secret))
 		if err := app.Save(key); err != nil {
-			return re.BadRequestError("Failed to create API key", err)
+			var invalid validation.Errors
+			if errors.As(err, &invalid) {
+				return re.BadRequestError("Failed to create API key", invalid)
+			}
+			return re.InternalServerError("Failed to create API key", err)
 		}
 
 		re.Response.Header().Set("Cache-Control", "no-store")
