@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -94,6 +95,37 @@ func main() {
 				re.Request.Header.Del("Authorization")
 			}
 			return re.Next()
+		})
+
+		// A compressed size can reveal a secret that shares the response with text an attacker
+		// controls, so only record lists read by regular users are compressed. Superuser lists stay
+		// plain because they include hidden fields such as Plaid access tokens.
+		gzipLists := apis.GzipWithConfig(apis.GzipConfig{Level: 1, MinLength: 1024})
+		e.Router.BindFunc(func(re *core.RequestEvent) error {
+			if re.Request.Pattern != "GET /api/collections/{collection}/records" || re.Auth == nil || re.Auth.IsSuperuser() {
+				return re.Next()
+			}
+			// PocketBase compresses whenever the first Accept-Encoding line contains "gzip", ignoring
+			// case variants, weights and further lines, so the client's choice is settled here. A list
+			// is compressed only for clients that name gzip and do not prefer identity.
+			weights := map[string]float64{}
+			for _, coding := range strings.Split(strings.Join(re.Request.Header.Values("Accept-Encoding"), ","), ",") {
+				name, params, err := mime.ParseMediaType(coding)
+				if err != nil {
+					continue
+				}
+				weights[name] = 1
+				if q, ok := params["q"]; ok {
+					// An unreadable weight counts as 0
+					weights[name], _ = strconv.ParseFloat(q, 64)
+				}
+			}
+			if weights["gzip"] > 0 && weights["gzip"] >= weights["identity"] {
+				re.Request.Header.Set("Accept-Encoding", "gzip")
+			} else {
+				re.Request.Header.Del("Accept-Encoding")
+			}
+			return gzipLists.Func(re)
 		})
 
 		e.Router.GET("/api/canutin/config", func(re *core.RequestEvent) error {

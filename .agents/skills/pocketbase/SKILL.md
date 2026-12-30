@@ -73,6 +73,7 @@ Current hooks:
 - **Balance calculation** — after transaction create/update/delete, enqueues affected account(s) for balance recalculation with a 250ms trailing-edge debounce
 - **Shares** — ownership/permission extensions on accounts and assets
 - **Bulk import** — `/api/canutin/import` and `/api/canutin/import/revert` (see [pb-import.md](../pb-import/SKILL.md))
+- **Response compression** — gzips record lists of 1 KB or more for signed-in regular users. A compressed size can reveal a secret that shares the response with attacker-chosen text, so check what a route returns before adding it, and keep `apis.Gzip()` off the router as a whole: auth, file-token, Plaid, and superuser responses carry secrets, and realtime must stream unbuffered
 
 Pattern for new hooks:
 

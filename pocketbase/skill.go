@@ -68,6 +68,8 @@ Query parameters:
 - ` + "`sort=`" + ` — order results (e.g. ` + "`sort=-created`" + ` for newest first).
 - ` + "`page`" + ` / ` + "`perPage`" + ` — pagination controls.
 
+Lists of 1 KB or more are gzipped for ` + "`users`" + ` tokens when ` + "`Accept-Encoding`" + ` names gzip; anonymous and superuser lists never are.
+
 System fields present on every record of a regular collection: ` + "`id`" + ` (15-char identifier),
 ` + "`created`" + `, and ` + "`updated`" + ` (timestamps). They are read-only and are not repeated in the
 per-collection tables below. The ` + "`latest*Balances`" + ` views are the exception: their rows carry
