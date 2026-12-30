@@ -11,7 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
-	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,8 +20,6 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
-
-var refusesGzip = regexp.MustCompile(`(?i)gzip\s*;\s*q=0(\.0*)?\s*(,|$)`)
 
 func deleteCurrencyExchangeRates(e *core.RecordEvent) error {
 	owner := e.Record.GetString("owner")
@@ -107,8 +105,24 @@ func main() {
 			if re.Request.Pattern != "GET /api/collections/{collection}/records" || re.Auth == nil || re.Auth.IsSuperuser() {
 				return re.Next()
 			}
-			// PocketBase looks for the word gzip and would compress for a client that refuses it with q=0
-			if refusesGzip.MatchString(re.Request.Header.Get("Accept-Encoding")) {
+			// PocketBase compresses whenever the first Accept-Encoding line contains "gzip", ignoring
+			// case variants, weights and further lines, so the client's choice is settled here. A list
+			// is compressed only for clients that name gzip and do not prefer identity.
+			weights := map[string]float64{}
+			for _, coding := range strings.Split(strings.Join(re.Request.Header.Values("Accept-Encoding"), ","), ",") {
+				name, params, err := mime.ParseMediaType(coding)
+				if err != nil {
+					continue
+				}
+				weights[name] = 1
+				if q, ok := params["q"]; ok {
+					// An unreadable weight counts as 0
+					weights[name], _ = strconv.ParseFloat(q, 64)
+				}
+			}
+			if weights["gzip"] > 0 && weights["gzip"] >= weights["identity"] {
+				re.Request.Header.Set("Accept-Encoding", "gzip")
+			} else {
 				re.Request.Header.Del("Accept-Encoding")
 			}
 			return gzipLists.Func(re)
