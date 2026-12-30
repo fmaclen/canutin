@@ -320,62 +320,39 @@
 						<Input id="key-name" bind:value={name} autocomplete="off" maxlength={100} required />
 					</FormFieldRow>
 
-					<FormFieldRow itemsAlignment="items-start">
-						<Label
-							id="key-scope-label"
-							for="key-scope"
-							class="justify-start pr-0 md:justify-end md:pt-2.5"
+					<FormFieldRow>
+						<Label id="key-scope-label" for="key-scope" class="justify-start pr-0 md:justify-end"
 							>{m.settings_api_keys_label_scope()}</Label
 						>
-						<div class="space-y-1.5">
-							<Select.Root type="single" bind:value={scope}>
-								<Select.Trigger
-									id="key-scope"
-									aria-labelledby="key-scope-label"
-									aria-describedby="key-scope-description"
-									class="bg-background w-full"
-								>
-									{scopeLabels[scope]()}
-								</Select.Trigger>
-								<Select.Content>
-									<Select.Item value="read">{m.settings_api_keys_scope_read()}</Select.Item>
-									<Select.Item value="write">{m.settings_api_keys_scope_write()}</Select.Item>
-								</Select.Content>
-							</Select.Root>
-							<p id="key-scope-description" class="text-muted-foreground text-sm">
-								{scope === 'write'
-									? m.settings_api_keys_scope_write_description()
-									: m.settings_api_keys_scope_read_description()}
-							</p>
-						</div>
+						<Select.Root type="single" bind:value={scope}>
+							<Select.Trigger
+								id="key-scope"
+								aria-labelledby="key-scope-label"
+								class="bg-background w-full"
+							>
+								{scopeLabels[scope]()}
+							</Select.Trigger>
+							<Select.Content>
+								<Select.Item value="read">{m.settings_api_keys_scope_read()}</Select.Item>
+								<Select.Item value="write">{m.settings_api_keys_scope_write()}</Select.Item>
+							</Select.Content>
+						</Select.Root>
 					</FormFieldRow>
 
-					<FormFieldRow itemsAlignment="items-start">
-						<div
-							class="flex flex-row items-baseline gap-2 md:flex-col md:items-end md:gap-1 md:pt-2.5"
-						>
+					<FormFieldRow>
+						<div class="flex flex-row items-baseline gap-2 md:flex-col md:items-end md:gap-1">
 							<Label for="key-expires" class="justify-start pr-0 md:justify-end"
 								>{m.settings_api_keys_label_expires()}</Label
 							>
 							<span class="text-muted-foreground text-sm">{m.accounts_text_optional()}</span>
 						</div>
-						<div class="space-y-1.5">
-							<Input
-								id="key-expires"
-								type="date"
-								bind:value={expiresOn}
-								min={format(new Date(), 'yyyy-MM-dd')}
-								max="9999-12-31"
-								aria-describedby="key-expires-description"
-							/>
-							<p id="key-expires-description" class="text-muted-foreground text-sm">
-								{#if !expiresAt}
-									{m.settings_api_keys_expires_never_description()}
-								{:else if isExpiryValid}
-									{m.settings_api_keys_expires_description({ moment: formatDateTime(expiresAt) })}
-								{/if}
-							</p>
-						</div>
+						<Input
+							id="key-expires"
+							type="date"
+							bind:value={expiresOn}
+							min={format(new Date(), 'yyyy-MM-dd')}
+							max="9999-12-31"
+						/>
 					</FormFieldRow>
 				</Fieldset>
 

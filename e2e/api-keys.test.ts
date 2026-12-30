@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { addDays, format } from 'date-fns';
+import { expect, test, type Page, type Request } from '@playwright/test';
+import { addDays, endOfDay, format, parseISO } from 'date-fns';
 
 import { goToPageViaSidebar, signIn } from './playwright.helpers';
 import { getUserPB, PB_URL, seedUser } from './pocketbase.helpers';
@@ -22,6 +22,10 @@ async function takeSecret(page: Page) {
 		});
 	expect(/^canutin_\w{43}$/.test(secret)).toBe(true);
 	return secret;
+}
+
+function isKeyCreation(request: Request) {
+	return request.method() === 'POST' && request.url().endsWith('/api/canutin/keys');
 }
 
 function listAccounts(key: string) {
@@ -51,12 +55,13 @@ test('an API key is shown once, works in a script and stops working when revoked
 	const keyRow = page.getByRole('row', { name: 'Budget script' });
 	await expect(page.getByText('No API keys yet')).toBeVisible();
 	await expect(page.getByLabel('Access')).toContainText('Read only');
-	await expect(page.getByText('Works until you revoke it')).toBeVisible();
+	await expect(page.getByLabel('Expires')).toHaveValue('');
 	await expect(createButton).toBeDisabled();
 	await expect(secretDialog).not.toBeVisible();
 
 	await page.getByLabel('Name').fill('Budget script');
-	await createButton.click();
+	const [creation] = await Promise.all([page.waitForRequest(isKeyCreation), createButton.click()]);
+	expect(creation.postDataJSON()).toEqual({ name: 'Budget script', scope: 'read', expiresAt: '' });
 	const secret = await takeSecret(page);
 	await expect(secretDialog).toContainText("Canutin can't show it again");
 
@@ -121,22 +126,24 @@ test('an API key can be given write access and an expiry date', async ({ page })
 	await page.goto('/');
 	await signIn(page, bruno.email);
 	await goToPageViaSidebar(page, 'AI agents');
-	await expect(page.getByText('Can see the financial data you can see')).toBeVisible();
+	await expect(page.getByLabel('Access')).toContainText('Read only');
 
 	await page.getByLabel('Name').fill(name);
 	await page.getByLabel('Access').click();
 	await page.getByRole('option', { name: 'Read and write' }).click();
-	await expect(page.getByText('Can also add, edit and delete financial data')).toBeVisible();
-	await expect(page.getByText('Can see the financial data you can see')).not.toBeVisible();
+	await expect(page.getByLabel('Access')).toContainText('Read and write');
 
 	// The day picked counts in full, in the time zone of whoever picked it
 	await page.getByLabel('Expires').fill(expiresOn);
-	await expect(
-		page.getByText(`Stops working after ${expiresOn} 11:59 PM, your local time`)
-	).toBeVisible();
-	await expect(page.getByText('Works until you revoke it')).not.toBeVisible();
-
-	await page.getByRole('button', { name: 'Create key' }).click();
+	const [creation] = await Promise.all([
+		page.waitForRequest(isKeyCreation),
+		page.getByRole('button', { name: 'Create key' }).click()
+	]);
+	expect(creation.postDataJSON()).toEqual({
+		name,
+		scope: 'write',
+		expiresAt: endOfDay(parseISO(expiresOn)).toISOString()
+	});
 	await takeSecret(page);
 	await page.getByRole('button', { name: "I've copied it" }).click();
 	const keyRow = page.getByRole('row', { name });
@@ -172,12 +179,12 @@ test('an unusable expiry date never becomes a key that works until revoked', asy
 		field.value = '12345-01-01';
 		field.dispatchEvent(new Event('input', { bubbles: true }));
 	});
+	await expect(expires).toHaveValue('12345-01-01');
 	await expect(createButton).toBeDisabled();
-	await expect(page.getByText('Works until you revoke it')).not.toBeVisible();
 
 	await expires.fill('');
+	await expect(expires).toHaveValue('');
 	await expect(createButton).toBeEnabled();
-	await expect(page.getByText('Works until you revoke it')).toBeVisible();
 
 	// Phones pick dates from a calendar, so only a keyboard can type part of a date or a long year
 	if (!isMobile) {
@@ -363,13 +370,7 @@ test('a new API key is never shown to whoever uses the browser next', async ({ p
 	await expect(page.getByText('No API keys yet')).toBeVisible();
 	await expect(page.getByRole('row', { name: 'Cordelia laptop' })).not.toBeVisible();
 
-	await Promise.all([
-		page.waitForEvent(
-			'requestfinished',
-			(request) => request.method() === 'POST' && request.url().endsWith('/api/canutin/keys')
-		),
-		release()
-	]);
+	await Promise.all([page.waitForEvent('requestfinished', isKeyCreation), release()]);
 	await page.unroute('**/api/canutin/keys');
 	await expect(secretDialog).not.toBeVisible();
 	await expect(page.getByText('No API keys yet')).toBeVisible();
