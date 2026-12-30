@@ -74,6 +74,8 @@
 				method: 'GET',
 				requestKey: 'settingsAgents:list'
 			});
+			// The SDK turns a success whose body was cut short into an empty object
+			if (!Array.isArray(items)) throw new Error('The answer holds no list of keys');
 			keys = items;
 			hasFailed = false;
 		} catch (error) {
@@ -98,6 +100,9 @@
 					body: { name: name.trim(), scope, expiresAt: expiresAt?.toISOString() ?? '' }
 				}
 			);
+			if (typeof result.secret !== 'string' || !result.secret) {
+				throw new Error('The answer holds no key');
+			}
 			secret = result.secret;
 			name = '';
 			scope = 'read';

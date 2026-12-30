@@ -180,9 +180,9 @@ const skillCustomEndpointsSection = "## Custom endpoints\n\n" +
 	"financial rows, but does not remove import-created `currencies` rows or their manual " +
 	"`exchangeRates` quotes because those rows do not carry an `importSession` tag. Reverting a " +
 	"Plaid sync session also clears its connection cursor and last sync time so the next sync refetches history. " +
-	"API keys get a 403, and nothing changes, for a Plaid sync session whose connection still exists and for " +
-	"an import that created an account or asset now linked to a bank or shared. Once the connection is unlinked, " +
-	"its past sync sessions revert like any other import.\n" +
+	"A write key cannot revert a Plaid sync while its connection exists. After unlinking, ordinary import " +
+	"rules apply to past syncs. A key cannot revert an import that created an account with a current or past " +
+	"bank link or an account or asset that is now shared. These requests return 403 and leave all records unchanged.\n" +
 	"- `POST /api/canutin/plaid/connections/{id}/sync` — requires a `users` session and an owned Plaid " +
 	"connection. Synchronizes posted cash transactions from the connection's saved cursor, stores Plaid's original " +
 	"transaction description when available, and translates Plaid personal finance primary categories into sentence-case " +

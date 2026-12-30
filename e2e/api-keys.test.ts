@@ -238,6 +238,41 @@ test('a key whose answer was lost shows up so that it can be revoked', async ({ 
 	await expect(page.getByText('No API keys yet')).toBeVisible();
 });
 
+test('a key whose answer was cut short is treated like one whose answer was lost', async ({
+	page
+}) => {
+	const eulalie = await seedUser('eulalie');
+	await page.goto('/');
+	await signIn(page, eulalie.email);
+	await goToPageViaSidebar(page, 'AI agents');
+	const keyRow = page.getByRole('row', { name: 'Budget script' });
+	await expect(page.getByText('No API keys yet')).toBeVisible();
+
+	// The key is created, but a success arrives without the end of its body
+	const logged: string[] = [];
+	page.on('console', (message) => logged.push(message.text()));
+	let creations = 0;
+	await page.route('**/api/canutin/keys', async (route) => {
+		if (route.request().method() !== 'POST') return route.continue();
+		creations++;
+		const response = await route.fetch();
+		await route.fulfill({ response, body: (await response.text()).slice(0, -10) });
+	});
+	await page.getByLabel('Name').fill('Budget script');
+	await page.getByRole('button', { name: 'Create key' }).click();
+	await expect(page.getByText("Couldn't confirm whether the API key was created")).toBeVisible();
+	await expect(page.getByText("Couldn't create the API key")).not.toBeVisible();
+	await expect(page.getByRole('alertdialog')).not.toBeVisible();
+	await expect(keyRow).toHaveCount(1);
+	expect(creations).toBe(1);
+	expect(logged.some((text) => text.includes('canutin_'))).toBe(false);
+
+	await keyRow.getByRole('button', { name: 'Revoke' }).click();
+	await page.getByRole('alertdialog').getByRole('button', { name: 'Revoke' }).click();
+	await expect(keyRow).not.toBeVisible();
+	await expect(page.getByText('No API keys yet')).toBeVisible();
+});
+
 test('a revocation on its way cannot be cancelled or overtaken by another', async ({ page }) => {
 	const thyra = await seedUser('thyra');
 	const userPB = await getUserPB(thyra.email);
@@ -355,6 +390,15 @@ test('API keys that fail to load are not mistaken for having none', async ({ pag
 	await page.goto('/');
 	await signIn(page, anselm.email);
 	await goToPageViaSidebar(page, 'AI agents');
+	await expect(page.getByText("Couldn't load your API keys")).toBeVisible();
+	await expect(page.getByText('No API keys yet')).not.toBeVisible();
+
+	// A success whose body was cut short holds no list at all
+	await page.unroute('**/api/canutin/keys');
+	await page.route('**/api/canutin/keys', (route) =>
+		route.fulfill({ status: 200, contentType: 'application/json', body: '{"items":[' })
+	);
+	await page.reload();
 	await expect(page.getByText("Couldn't load your API keys")).toBeVisible();
 	await expect(page.getByText('No API keys yet')).not.toBeVisible();
 
