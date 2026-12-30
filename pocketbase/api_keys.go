@@ -247,37 +247,68 @@ func hideShareEmailFromAPIKey(e *core.RecordEnrichEvent) error {
 // validateAPIKeyAccountWrite keeps API keys from linking, unlinking or remapping an account's bank
 // connection, which signed-in users do through ordinary account updates.
 func validateAPIKeyAccountWrite(e *core.RecordRequestEvent) error {
-	if e.Auth != nil && e.Auth.GetString(apiKeyScopeField) != "" {
-		for _, field := range bankLinkFields {
-			if e.Record.GetString(field) != e.Record.Original().GetString(field) {
-				return e.ForbiddenError("API keys cannot change an account's bank connection", nil)
-			}
+	if e.Auth == nil || e.Auth.GetString(apiKeyScopeField) == "" {
+		return e.Next()
+	}
+	for _, field := range bankLinkFields {
+		if e.Record.GetString(field) != e.Record.Original().GetString(field) {
+			return e.ForbiddenError("API keys cannot change an account's bank connection", nil)
 		}
 	}
-	return e.Next()
+	if e.Record.IsNew() {
+		return e.Next()
+	}
+	// PocketBase saves every field, so a link made since the record was read would be undone. Only
+	// what the key changed is carried over to the current record.
+	changed, err := e.Record.IgnoreUnchangedFields(true).DBExport(e.App)
+	if err != nil {
+		return e.InternalServerError("Failed to read changes", err)
+	}
+	return continueWithCurrentRecord(e, e.Collection.UpdateRule, func(_ core.App, current *core.Record) error {
+		current.Load(changed)
+		return nil
+	})
 }
 
-// validateAPIKeyDeleteRequest checks and deletes in one transaction, on a fresh copy of the record, so
-// that a link or share added while the request runs is either seen here or has to wait for the delete.
-// PocketBase sends its response only after the transaction commits.
 func validateAPIKeyDeleteRequest(e *core.RecordRequestEvent) error {
 	if e.Auth == nil || e.Auth.GetString(apiKeyScopeField) == "" {
 		return e.Next()
 	}
+	return continueWithCurrentRecord(e, e.Collection.DeleteRule, func(txApp core.App, current *core.Record) error {
+		return checkAPIKeyDelete(txApp, e.Auth, current)
+	})
+}
+
+// continueWithCurrentRecord reloads the record, checks it and finishes the request in one transaction.
+// Writes run one at a time, so a link, share or change of owner made while the request runs is either
+// seen here or waits for it to finish. PocketBase responds only after the transaction commits.
+func continueWithCurrentRecord(e *core.RecordRequestEvent, rule *string, check func(txApp core.App, current *core.Record) error) error {
+	info, err := e.RequestInfo()
+	if err != nil {
+		return e.BadRequestError("", err)
+	}
 	app := e.App
 	defer func() { e.App = app }()
 	return app.RunInTransaction(func(txApp core.App) error {
-		record, err := txApp.FindRecordById(e.Collection, e.Record.Id)
+		current, err := txApp.FindRecordById(e.Collection, e.Record.Id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return e.NotFoundError("", err)
 		}
 		if err != nil {
 			return e.InternalServerError("Failed to check record", err)
 		}
-		if err := checkAPIKeyDelete(txApp, e.Auth, record); err != nil {
+		allowed, err := txApp.CanAccessRecord(current, info, rule)
+		if err != nil {
+			return e.InternalServerError("Failed to check record", err)
+		}
+		if !allowed {
+			return e.NotFoundError("", nil)
+		}
+		if err := check(txApp, current); err != nil {
 			return err
 		}
 		e.App = txApp
+		e.Record = current
 		return e.Next()
 	})
 }

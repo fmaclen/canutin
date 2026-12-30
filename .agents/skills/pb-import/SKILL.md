@@ -19,7 +19,7 @@ export PB_URL="http://127.0.0.1:$PB_PORT"
 
 ## Authentication
 
-All API calls require a Bearer token from a regular user (not superadmin). A `write` [API key](../auth-system/SKILL.md#api-keys) works for all of them except reverting a Plaid sync; otherwise sign in:
+All API calls require a Bearer token from a regular user (not superadmin). A `write` [API key](../auth-system/SKILL.md#api-keys) works for all of them, except that it cannot revert a Plaid sync whose connection still exists, or an import that created an account with a current or past bank link or an account or asset that is now shared. For those, or without a key, sign in:
 
 ```bash
 # Get a token
