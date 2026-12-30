@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -19,6 +20,8 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/apis"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
+
+var refusesGzip = regexp.MustCompile(`(?i)gzip\s*;\s*q=0(\.0*)?\s*(,|$)`)
 
 func deleteCurrencyExchangeRates(e *core.RecordEvent) error {
 	owner := e.Record.GetString("owner")
@@ -94,6 +97,21 @@ func main() {
 				re.Request.Header.Del("Authorization")
 			}
 			return re.Next()
+		})
+
+		// A compressed size can reveal a secret that shares the response with text an attacker
+		// controls, so only record lists read by regular users are compressed. Superuser lists stay
+		// plain because they include hidden fields such as Plaid access tokens.
+		gzipLists := apis.GzipWithConfig(apis.GzipConfig{Level: 1, MinLength: 1024})
+		e.Router.BindFunc(func(re *core.RequestEvent) error {
+			if re.Request.Pattern != "GET /api/collections/{collection}/records" || re.Auth == nil || re.Auth.IsSuperuser() {
+				return re.Next()
+			}
+			// PocketBase looks for the word gzip and would compress for a client that refuses it with q=0
+			if refusesGzip.MatchString(re.Request.Header.Get("Accept-Encoding")) {
+				re.Request.Header.Del("Accept-Encoding")
+			}
+			return gzipLists.Func(re)
 		})
 
 		e.Router.GET("/api/canutin/config", func(re *core.RequestEvent) error {
