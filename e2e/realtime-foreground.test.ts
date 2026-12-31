@@ -671,7 +671,7 @@ test('moving between pages quickly keeps the same live updates', async ({ page }
 		for (const name of ['Balance sheet', 'Trades', 'Transactions', 'The big picture'])
 			await followSidebarLink(page, name);
 	const income = page.getByRole('region', { name: 'Income per month' });
-	await expect(income).toContainText('$0');
+	await expect(income.getByText('$0', { exact: true })).toBeVisible();
 
 	await seedTransaction({
 		account: account.id,

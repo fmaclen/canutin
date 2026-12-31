@@ -53,7 +53,9 @@
 		<SectionTitle title={m.transactions_section_title()} />
 		<div class="flex flex-col space-y-2">
 			<TransactionFilters />
-			<TransactionSummary />
+			{#key txContext.totalsKey}
+				<TransactionSummary />
+			{/key}
 			{#if txContext.selectedCount > 0}
 				<div
 					class="bg-brand-secondary border-border flex h-12 items-center justify-between gap-2 rounded-sm border pr-2 pl-4 max-sm:mb-4 max-sm:pl-2"

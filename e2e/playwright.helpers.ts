@@ -34,6 +34,36 @@ export async function dragChart(
 	await page.mouse.move(box.x + inset + width * endRatio, y, { steps: 5 });
 }
 
+// NumberFlow merges overlapping changes into one roll: await `data-finished-rolls` before the next change
+export async function countRolls(page: Page) {
+	await page.addInitScript(() => {
+		document.addEventListener(
+			'animationsstart',
+			({ target }) => {
+				if (!(target instanceof HTMLElement)) return;
+				for (const element of [target, document.documentElement])
+					element.dataset.rolls = String(Number(element.dataset.rolls ?? 0) + 1);
+			},
+			true
+		);
+		document.addEventListener(
+			'animationsfinish',
+			({ target }) => {
+				if (target instanceof HTMLElement) target.dataset.finishedRolls = target.dataset.rolls;
+			},
+			true
+		);
+	});
+}
+
+export function rollingDigits(total: Locator) {
+	return total.locator('number-flow-svelte');
+}
+
+export function drawnDigits(total: Locator) {
+	return rollingDigits(total).locator('.digit__num:not([inert])');
+}
+
 export async function signIn(page: Page, email: string) {
 	await page.getByLabel('Email').fill(email);
 	await page.getByLabel('Password', { exact: true }).fill(DEFAULT_PASSWORD);

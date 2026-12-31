@@ -319,8 +319,12 @@ test('transactions page shows correct count and net balance in summary', async (
 
 	// Five rows render, while only included rows produce the $450.67 net amount.
 	const summaryRegion = page.getByRole('region', { name: 'Transactions summary' });
+	const transactionCount = summaryRegion.getByRole('region', {
+		name: 'Transactions',
+		exact: true
+	});
 	await expect(summaryRegion.getByText('Transactions')).toBeVisible();
-	await expect(summaryRegion.getByText('5', { exact: true })).toBeVisible();
+	await expect(transactionCount.getByText('5', { exact: true })).toBeVisible();
 	await expect(summaryRegion.getByText('Net amount')).toBeVisible();
 	await expect(summaryRegion.getByText('$450.67')).toBeVisible();
 
@@ -336,7 +340,7 @@ test('transactions page shows correct count and net balance in summary', async (
 	await page.getByRole('option', { name: 'Credits only' }).click();
 
 	// Credits-only hides the redundant credit subtotal.
-	await expect(summaryRegion.getByText('2', { exact: true })).toBeVisible();
+	await expect(transactionCount.getByText('2', { exact: true })).toBeVisible();
 	await expect(summaryRegion.getByLabel('Net amount').getByText('$801.25')).toBeVisible();
 	await expect(summaryRegion.getByText('Net credits')).not.toBeVisible();
 
@@ -346,7 +350,7 @@ test('transactions page shows correct count and net balance in summary', async (
 	await page.getByRole('option', { name: 'Debits only' }).click();
 
 	// Debits-only hides the redundant debit subtotal.
-	await expect(summaryRegion.getByText('2', { exact: true })).toBeVisible();
+	await expect(transactionCount.getByText('2', { exact: true })).toBeVisible();
 	await expect(summaryRegion.getByLabel('Net amount').getByText('-$350.58')).toBeVisible();
 	await expect(summaryRegion.getByText('Net debits')).not.toBeVisible();
 
@@ -356,7 +360,7 @@ test('transactions page shows correct count and net balance in summary', async (
 	await page.getByRole('option', { name: 'Excluded only' }).click();
 
 	// Excluded-only shows one row but a zero net; neither included subtotal applies.
-	await expect(summaryRegion.getByText('1', { exact: true })).toBeVisible();
+	await expect(transactionCount.getByText('1', { exact: true })).toBeVisible();
 	await expect(summaryRegion.getByText('$0.00')).toBeVisible();
 	await expect(summaryRegion.getByText('Net credits')).not.toBeVisible();
 	await expect(summaryRegion.getByText('Net debits')).not.toBeVisible();

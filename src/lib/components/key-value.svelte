@@ -77,7 +77,7 @@
 		{:else if format === 'number'}
 			<Number value={value.toLocaleString(getFormattingLocale())} />
 		{:else}
-			<Currency {value} {decimalScale} {isUnconverted} {isPartial} {onColoredSurface} />
+			<Currency {value} {decimalScale} {isUnconverted} {isPartial} {onColoredSurface} isAnimated />
 		{/if}
 	</div>
 </div>

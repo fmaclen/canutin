@@ -42,6 +42,7 @@
 
 	import * as Tooltip from '$lib/components/ui/tooltip/index.js';
 
+	import AnimatedCurrency from './animated-currency.svelte';
 	import { formatCurrency } from './currency';
 	import Number from './number.svelte';
 
@@ -59,6 +60,7 @@
 		nativeValue?: number;
 		showFxTooltip?: boolean;
 		onColoredSurface?: boolean;
+		isAnimated?: boolean;
 	}
 
 	let {
@@ -72,7 +74,8 @@
 		nativeCurrency,
 		nativeValue,
 		showFxTooltip = true,
-		onColoredSurface = false
+		onColoredSurface = false,
+		isAnimated = false
 	}: Props = $props();
 
 	const unconvertedClasses = $derived(
@@ -99,6 +102,14 @@
 	);
 </script>
 
+{#snippet amount()}
+	{#if isAnimated}
+		<AnimatedCurrency {value} {decimalScale} {formattedValue} />
+	{:else}
+		<Number value={formattedValue} {sentiment} />
+	{/if}
+{/snippet}
+
 {#if isPartial || isUnconverted}
 	{#if showFxTooltip}
 		<Tooltip.Root>
@@ -111,7 +122,7 @@
 				{#if isPartial}
 					<span class={onColoredSurface ? 'text-white/70' : 'text-muted-foreground'}>~</span>
 				{/if}
-				<Number value={formattedValue} {sentiment} />
+				{@render amount()}
 			</Tooltip.Trigger>
 			<Tooltip.Content sideOffset={6}>
 				<p class="text-xs leading-snug font-normal">{fxLabel}</p>
@@ -126,7 +137,7 @@
 			{#if isPartial}
 				<span class={onColoredSurface ? 'text-white/70' : 'text-muted-foreground'}>~</span>
 			{/if}
-			<Number value={formattedValue} {sentiment} />
+			{@render amount()}
 		</span>
 	{/if}
 {:else if isConverted}
@@ -145,8 +156,8 @@
 				<CoinsIcon class="size-3.5" />
 			</span>
 		{/if}
-		<Number value={formattedValue} {sentiment} />
+		{@render amount()}
 	</span>
 {:else}
-	<Number value={formattedValue} {sentiment} />
+	{@render amount()}
 {/if}

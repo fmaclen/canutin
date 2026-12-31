@@ -95,6 +95,7 @@
 					value={totals.netWorth.total}
 					isPartial={totals.netWorth.isPartial}
 					onColoredSurface
+					isAnimated
 				/>
 			{/if}
 		</div>

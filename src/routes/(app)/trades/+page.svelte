@@ -63,7 +63,9 @@
 		<SectionTitle title={m.trades_section_title()} />
 		<div class="flex flex-col space-y-2">
 			<TradesFilters />
-			<TradeSummary />
+			{#key tradesContext.totalsKey}
+				<TradeSummary />
+			{/key}
 			{#if tradesContext.isLoading && tradesContext.rawTransactions.length === 0}
 				<Skeleton class="h-64" showSpinner />
 			{:else}
