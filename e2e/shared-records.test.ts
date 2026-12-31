@@ -86,7 +86,7 @@ test('shared inverse account mirrors balances and transactions while allowing re
 	await expect(page.getByText('Preferences updated')).toBeVisible();
 
 	await goToPageViaSidebar(page, 'Big picture');
-	await expect(netWorth).toContainText('$0');
+	await expect(netWorth.getByText('$0', { exact: true })).toBeVisible();
 
 	await goToPageViaSidebar(page, 'Accounts');
 	await expect(page.getByRole('row', { name: /Partner payable/ })).toBeVisible();
@@ -144,7 +144,7 @@ test('shared inverse asset mirrors value fields while allowing recipient-only ne
 	await expect(page.getByText('Preferences updated')).toBeVisible();
 
 	await goToPageViaSidebar(page, 'Big picture');
-	await expect(netWorth).toContainText('$0');
+	await expect(netWorth.getByText('$0', { exact: true })).toBeVisible();
 
 	await goToPageViaSidebar(page, 'Assets');
 	await expect(page.getByRole('row', { name: /Intercompany receivable/ })).toBeVisible();
@@ -639,7 +639,7 @@ test('sharing an investment account shows its existing holdings and transactions
 	await page.goto('/');
 	await signIn(page, winifred.email);
 	const netWorth = page.getByRole('region', { name: 'Net worth' });
-	await expect(netWorth).toContainText('$0');
+	await expect(netWorth.getByText('$0', { exact: true })).toBeVisible();
 
 	const share = await seedAccountShare({
 		account: brokerage.id,

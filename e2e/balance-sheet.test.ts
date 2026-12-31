@@ -25,18 +25,18 @@ test('balance sheet', async ({ page }) => {
 	const investments = page.getByRole('region', { name: 'Investments' });
 	const debt = page.getByRole('region', { name: 'Debt' });
 	const other = page.getByRole('region', { name: 'Other assets' });
-	await expect(netWorth).toContainText('$0');
-	await expect(cash).toContainText('$0');
-	await expect(investments).toContainText('$0');
-	await expect(debt).toContainText('$0');
-	await expect(other).toContainText('$0');
+	await expect(netWorth.getByText('$0', { exact: true })).toBeVisible();
+	await expect(cash.getByText('$0', { exact: true })).toBeVisible();
+	await expect(investments.getByText('$0', { exact: true })).toBeVisible();
+	await expect(debt.getByText('$0', { exact: true })).toBeVisible();
+	await expect(other.getByText('$0', { exact: true })).toBeVisible();
 
 	await goToPageViaSidebar(page, 'Balance sheet');
 	await expect(netWorth).not.toBeVisible();
-	await expect(cash).toContainText('$0');
-	await expect(investments).toContainText('$0');
-	await expect(debt).toContainText('$0');
-	await expect(other).toContainText('$0');
+	await expect(cash.getByText('$0', { exact: true })).toBeVisible();
+	await expect(investments.getByText('$0', { exact: true })).toBeVisible();
+	await expect(debt.getByText('$0', { exact: true })).toBeVisible();
+	await expect(other.getByText('$0', { exact: true })).toBeVisible();
 	await expect(page.getByText('No accounts or assets for this balance group')).toHaveCount(4);
 
 	const creditCard = await seedAccount({
@@ -54,9 +54,9 @@ test('balance sheet', async ({ page }) => {
 	});
 
 	await expect(debt).toContainText('-$1,000');
-	await expect(cash).toContainText('$0');
-	await expect(investments).toContainText('$0');
-	await expect(other).toContainText('$0');
+	await expect(cash.getByText('$0', { exact: true })).toBeVisible();
+	await expect(investments.getByText('$0', { exact: true })).toBeVisible();
+	await expect(other.getByText('$0', { exact: true })).toBeVisible();
 	await expect(page.getByText('Credit card')).toBeVisible();
 	await expect(page.getByText('Savings')).not.toBeVisible();
 
@@ -75,9 +75,9 @@ test('balance sheet', async ({ page }) => {
 	});
 
 	await expect(cash).toContainText('$500');
-	await expect(investments).toContainText('$0');
+	await expect(investments.getByText('$0', { exact: true })).toBeVisible();
 	await expect(debt).toContainText('-$1,000');
-	await expect(other).toContainText('$0');
+	await expect(other.getByText('$0', { exact: true })).toBeVisible();
 	await expect(page.getByText('Savings')).toBeVisible();
 	await expect(page.getByText('Credit card')).toBeVisible();
 	await expect(page.getByText('Brokerage')).not.toBeVisible();
@@ -99,7 +99,7 @@ test('balance sheet', async ({ page }) => {
 	await expect(cash).toContainText('$500');
 	await expect(investments).toContainText('$1,000');
 	await expect(debt).toContainText('-$1,000');
-	await expect(other).toContainText('$0');
+	await expect(other.getByText('$0', { exact: true })).toBeVisible();
 	await expect(page.getByText('Savings')).toBeVisible();
 	await expect(page.getByText('Credit card')).toBeVisible();
 	await expect(page.getByText('Brokerage')).toBeVisible();

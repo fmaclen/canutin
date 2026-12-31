@@ -280,29 +280,31 @@
 					>{accountRows.length === 0 ? m.portfolio_empty() : m.portfolio_table_empty()}</Empty
 				>
 			{:else}
-				<div class="grid grid-cols-1 gap-2 max-sm:mb-4 sm:grid-cols-3">
-					<KeyValue
-						title={m.summary_net_gain_loss()}
-						value={gainLossTotal.total}
-						variant="outline"
-						decimalScale={2}
-						isPartial={gainLossTotal.isPartial}
-					/>
-					<KeyValue
-						title={m.summary_net_gain_percent()}
-						value={gainPercent}
-						variant="outline"
-						format="percent"
-						isPartial={gainLossTotal.isPartial || costBasisTotal.isPartial}
-					/>
-					<KeyValue
-						title={m.summary_net_market_value()}
-						value={marketValueTotal.total}
-						variant="outline"
-						decimalScale={2}
-						isPartial={marketValueTotal.isPartial}
-					/>
-				</div>
+				{#key `${accountFilter}|${filteredSearch}`}
+					<div class="grid grid-cols-1 gap-2 max-sm:mb-4 sm:grid-cols-3">
+						<KeyValue
+							title={m.summary_net_gain_loss()}
+							value={gainLossTotal.total}
+							variant="outline"
+							decimalScale={2}
+							isPartial={gainLossTotal.isPartial}
+						/>
+						<KeyValue
+							title={m.summary_net_gain_percent()}
+							value={gainPercent}
+							variant="outline"
+							format="percent"
+							isPartial={gainLossTotal.isPartial || costBasisTotal.isPartial}
+						/>
+						<KeyValue
+							title={m.summary_net_market_value()}
+							value={marketValueTotal.total}
+							variant="outline"
+							decimalScale={2}
+							isPartial={marketValueTotal.isPartial}
+						/>
+					</div>
+				{/key}
 				<PositionsTable
 					rows={sortedRows}
 					entity="aggregate"

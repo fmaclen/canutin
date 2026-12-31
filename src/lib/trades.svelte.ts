@@ -41,6 +41,7 @@ class TradesContext {
 	isLoading: boolean = $state(true);
 	rawTransactions: Trade[] = $state([]);
 	summaryTransactions: Trade[] = $state([]);
+	private _summaryFilter: string | undefined = $state();
 	totalItems: number = $state(0);
 
 	private _pb: PocketBaseContext;
@@ -286,13 +287,14 @@ class TradesContext {
 
 		try {
 			const requestedPage = this.page;
+			const summaryFilter = this.activeFilter;
 			const summaryList = await this._pb.authedClient
 				.collection('securityTransactions')
 				.getFullList<Trade>({
 					sort: '-date,-created,-id',
 					expand: 'account,security',
 					fields: TRADE_FIELDS,
-					filter: this.activeFilter,
+					filter: summaryFilter,
 					batch: 200,
 					requestKey: null
 				});
@@ -303,6 +305,7 @@ class TradesContext {
 				this.totalItems = summaryList.length;
 			}
 			this.summaryTransactions = summaryList;
+			this._summaryFilter = summaryFilter;
 		} finally {
 			this.clearLoadingDelay();
 			if (this.sync.isCurrent(token) && pageRefreshId === this._pageRefreshSequence)
@@ -514,6 +517,12 @@ class TradesContext {
 			if (b.dateValue !== a.dateValue) return b.dateValue - a.dateValue;
 			return a.id.localeCompare(b.id);
 		});
+	}
+
+	// What the totals describe. The downloaded rows lag behind a filter change, so the filter they were
+	// requested with counts too: until both settle, a new total is not the previous one changing.
+	get totalsKey() {
+		return JSON.stringify([this.activeFilter, this._summaryFilter]);
 	}
 
 	get totalPages() {

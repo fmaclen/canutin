@@ -5,7 +5,13 @@ import {
 	AccountsBalanceGroupOptions,
 	AssetsBalanceGroupOptions
 } from '../src/lib/pocketbase.schema';
-import { goToPageViaSidebar, signIn } from './playwright.helpers';
+import {
+	countRolls,
+	drawnDigits,
+	goToPageViaSidebar,
+	rollingDigits,
+	signIn
+} from './playwright.helpers';
 import {
 	seedAccount,
 	seedAccountBalance,
@@ -30,11 +36,11 @@ test('big picture summary', async ({ page }) => {
 	const investments = page.getByRole('region', { name: 'Investments' });
 	const debt = page.getByRole('region', { name: 'Debt' });
 	const other = page.getByRole('region', { name: 'Other assets' });
-	await expect(netWorth).toContainText('$0');
-	await expect(cash).toContainText('$0');
-	await expect(investments).toContainText('$0');
-	await expect(debt).toContainText('$0');
-	await expect(other).toContainText('$0');
+	await expect(netWorth.getByText('$0', { exact: true })).toBeVisible();
+	await expect(cash.getByText('$0', { exact: true })).toBeVisible();
+	await expect(investments.getByText('$0', { exact: true })).toBeVisible();
+	await expect(debt.getByText('$0', { exact: true })).toBeVisible();
+	await expect(other.getByText('$0', { exact: true })).toBeVisible();
 
 	const creditCard = await seedAccount({
 		name: 'Crescent Classic',
@@ -52,9 +58,9 @@ test('big picture summary', async ({ page }) => {
 
 	await expect(netWorth).toContainText('-$1,000');
 	await expect(debt).toContainText('-$1,000');
-	await expect(cash).toContainText('$0');
-	await expect(investments).toContainText('$0');
-	await expect(other).toContainText('$0');
+	await expect(cash.getByText('$0', { exact: true })).toBeVisible();
+	await expect(investments.getByText('$0', { exact: true })).toBeVisible();
+	await expect(other.getByText('$0', { exact: true })).toBeVisible();
 
 	const checkingAccount = await seedAccount({
 		name: 'Willow Everyday',
@@ -70,11 +76,11 @@ test('big picture summary', async ({ page }) => {
 		value: 1000
 	});
 
-	await expect(netWorth).toContainText('$0');
+	await expect(netWorth.getByText('$0', { exact: true })).toBeVisible();
 	await expect(cash).toContainText('$1,000');
-	await expect(investments).toContainText('$0');
+	await expect(investments.getByText('$0', { exact: true })).toBeVisible();
 	await expect(debt).toContainText('-$1,000');
-	await expect(other).toContainText('$0');
+	await expect(other.getByText('$0', { exact: true })).toBeVisible();
 
 	const investmentAccount = await seedAccount({
 		name: 'Orchard Growth',
@@ -94,7 +100,7 @@ test('big picture summary', async ({ page }) => {
 	await expect(cash).toContainText('$1,000');
 	await expect(investments).toContainText('$1,000');
 	await expect(debt).toContainText('-$1,000');
-	await expect(other).toContainText('$0');
+	await expect(other.getByText('$0', { exact: true })).toBeVisible();
 
 	const otherAsset = await seedAsset({
 		name: 'Decorative Sculpture',
@@ -295,12 +301,17 @@ test('big picture summary updates holdings in realtime without reloading', async
 		value: 500
 	});
 
+	await countRolls(page);
 	await page.goto('/');
 	await signIn(page, user.email);
 	const netWorth = page.getByRole('region', { name: 'Net worth' });
 	const investments = page.getByRole('region', { name: 'Investments' });
 	await expect(netWorth).toContainText('$500');
 	await expect(investments).toContainText('$500');
+	await expect(drawnDigits(netWorth)).toHaveText(['5', '0', '0']);
+	await expect(drawnDigits(netWorth).first()).toHaveCSS('font-family', /Decima Mono Pro/);
+	await expect(rollingDigits(netWorth)).not.toHaveAttribute('data-rolls');
+	await expect(rollingDigits(investments)).not.toHaveAttribute('data-rolls');
 
 	// Flag the region if it ever returns to its loading state, so a skeleton flashing during the
 	// realtime refresh fails the test even though it is gone by the time the new total lands.
@@ -320,7 +331,29 @@ test('big picture summary updates holdings in realtime without reloading', async
 	});
 	await expect(netWorth).toContainText('$750');
 	await expect(investments).toContainText('$750');
+	await expect(drawnDigits(netWorth)).toHaveText(['7', '5', '0']);
+	await expect(rollingDigits(netWorth)).toHaveAttribute('data-rolls', '1');
+	await expect(rollingDigits(investments)).toHaveAttribute('data-rolls', '1');
 	await expect(netWorth).not.toHaveAttribute('data-went-busy');
+	await expect(rollingDigits(netWorth)).toHaveAttribute('data-finished-rolls', '1');
+	await expect(rollingDigits(investments)).toHaveAttribute('data-finished-rolls', '1');
+
+	// With reduced motion the same kind of update lands without rolling
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await seedSecurityBalance({
+		account: brokerageAccount.id,
+		security: security.id,
+		owner: user.id,
+		asOf: new Date().toISOString(),
+		quantity: 5,
+		price: 180,
+		value: 900
+	});
+	await expect(netWorth).toContainText('$900');
+	await expect(investments).toContainText('$900');
+	await expect(drawnDigits(netWorth)).toHaveText(['9', '0', '0']);
+	await expect(rollingDigits(netWorth)).toHaveAttribute('data-rolls', '1');
+	await expect(rollingDigits(investments)).toHaveAttribute('data-rolls', '1');
 });
 
 test('big picture and balance sheet show totals while currencies and exchange rates fail, then convert once they load', async ({

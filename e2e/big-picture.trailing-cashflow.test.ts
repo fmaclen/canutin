@@ -15,9 +15,9 @@ test('big picture trailing cashflow', async ({ page }) => {
 	const expenses = page.getByRole('region', { name: 'Expenses per month' });
 	const surplus = page.getByRole('region', { name: 'Surplus per month' });
 
-	await expect(income).toContainText('$0');
-	await expect(expenses).toContainText('$0');
-	await expect(surplus).toContainText('$0');
+	await expect(income.getByText('$0', { exact: true })).toBeVisible();
+	await expect(expenses.getByText('$0', { exact: true })).toBeVisible();
+	await expect(surplus.getByText('$0', { exact: true })).toBeVisible();
 
 	// Seed a cash account and transactions across different trailing windows
 	const creditCardAccount = await seedAccount({

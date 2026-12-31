@@ -85,6 +85,7 @@ class TransactionsContext {
 	isLoading: boolean = $state(true);
 	rawTransactions: TransactionsResponse<TransactionExpand>[] = $state([]);
 	summaryTransactions: TransactionsResponse<TransactionExpand>[] = $state([]);
+	private _summaryFilter: string | undefined = $state();
 	serverTotalItems: number = $state(0);
 	transactionLabels: TransactionLabelsResponse[] = $state([]);
 	sortColumn: TransactionSortColumn | null = $state('date');
@@ -418,13 +419,14 @@ class TransactionsContext {
 		this.startLoadingDelay(token, pageRefreshId);
 
 		try {
+			const summaryFilter = this.activeFilter;
 			const summaryRequest = this._pb.authedClient
 				.collection('transactions')
 				.getFullList<TransactionsResponse<TransactionExpand>>({
 					sort: this.activeSort,
 					expand: 'account,labels',
 					fields: TRANSACTION_FIELDS,
-					filter: this.activeFilter,
+					filter: summaryFilter,
 					batch: 200,
 					requestKey: null
 				});
@@ -437,6 +439,7 @@ class TransactionsContext {
 				this.serverTotalItems = pageList.totalItems;
 			}
 			this.summaryTransactions = summaryList;
+			this._summaryFilter = summaryFilter;
 		} finally {
 			this.clearLoadingDelay();
 			if (this.sync.isCurrent(token) && pageRefreshId === this._pageRefreshSequence)
@@ -636,6 +639,12 @@ class TransactionsContext {
 			return this.filteredRows.slice(start, start + this.pageSize);
 		}
 		return this.mapTransactions(this.rawTransactions);
+	}
+
+	// What the totals describe. The downloaded rows lag behind a filter change, so the filter they were
+	// requested with counts too: until both settle, a new total is not the previous one changing.
+	get totalsKey() {
+		return JSON.stringify([this.kind, this.activeFilter, this._summaryFilter]);
 	}
 
 	get netBalance() {

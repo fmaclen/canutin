@@ -196,7 +196,11 @@
 										{#if balanceType.total === null}
 											<span class="text-muted-foreground">~</span>
 										{:else}
-											<Currency value={balanceType.total} isPartial={balanceType.isPartial} />
+											<Currency
+												value={balanceType.total}
+												isPartial={balanceType.isPartial}
+												isAnimated
+											/>
 										{/if}
 									</div>
 								</div>
