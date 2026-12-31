@@ -21,13 +21,12 @@ When a touched file already contains an instance of the rule you are now applyin
 
 ## Comments
 
-- Comments are notes to the repo's future readers - humans and agents alike. Write them as if the change that produced them never happened
-- Add short comments on complex or non-obvious logic describing its intent. Tests especially: step comments that walk the reader through what each phase of a test does and why are welcome - they make test intent scannable
-- Never write session narration - comments that only make sense in the context of the change or conversation that produced them ("removed the old handler", "now uses X", "as requested"). If a comment describes the diff rather than the code, it belongs in the PR, not the repo
-- Deleting an existing comment needs a stronger reason than adding one: only delete it when it is wrong, stale, or references a past editing session. "It restates the code" is not reason enough - what reads as obvious to the author is often the fastest path into the test for the next reader
-- No prefix required - a plain comment is a note by default. Two flags remain useful when they apply: `HACK:` for deliberate workarounds or temporary compromises, `TODO:` for intentionally deferred follow-up work
-- Keep pragma/framework comments in their required syntax when tooling depends on them
-- Update or delete stale comments when the code changes; a comment's usefulness to a future reader is the only test for keeping it
+- New comments are rare in production code, tests and styling alike. Carry intent in names, test titles and assertions, and reasoning about the change in the PR
+- Add one only when another rule or tool requires it (pragmas, sanctioned exceptions), or to state a specific non-obvious constraint whose omission would invite a concrete error. Keep it to the constraint, ideally one line
+- Self-check before handing off: for each comment the diff adds, name the requirement it meets or the mistake a competent reader would make without it. If you can't, delete it
+- The bar above is for new comments. Delete an existing one only when it is wrong, stale, or references a past editing session - "it restates the code" is not reason enough
+- Update comments when the code they describe changes
+- No prefix required. Two flags remain useful when they apply: `HACK:` for deliberate workarounds or temporary compromises, `TODO:` for intentionally deferred follow-up work
 
 ## Structure
 
@@ -42,7 +41,7 @@ When a touched file already contains an instance of the rule you are now applyin
 - Name an intermediate value only when the name conveys information the expression does not; a `const` assigned and consumed on the following line is noise
 - Don't abbreviate names unless the abbreviation is broadly known
 - No default parameter values - function arguments should be required. Only add a fallback (`= value`) when there is a clear, justified reason
-- Always delete dead code and useless comments adjacent to what you're touching, even when they fall outside the current change - unused imports, variables, functions, unreachable paths, stale narration. Deletions are cheap to review and easy to revert, and unchecked rot compounds
+- Always delete dead code and stale comments adjacent to what you're touching, even when they fall outside the current change - unused imports, variables, functions, unreachable paths. Deletions are cheap to review and easy to revert, and unchecked rot compounds
 
 ## UI Text
 

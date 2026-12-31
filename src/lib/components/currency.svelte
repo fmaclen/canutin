@@ -60,7 +60,6 @@
 		nativeValue?: number;
 		showFxTooltip?: boolean;
 		onColoredSurface?: boolean;
-		// Rolls the digits when the value changes in place. Only for totals in the display currency
 		isAnimated?: boolean;
 	}
 

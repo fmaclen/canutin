@@ -338,7 +338,6 @@ test('big picture summary updates holdings in realtime without reloading', async
 	await expect(rollingDigits(netWorth)).toHaveAttribute('data-finished-rolls', '1');
 	await expect(rollingDigits(investments)).toHaveAttribute('data-finished-rolls', '1');
 
-	// With reduced motion the same kind of update lands without rolling
 	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await seedSecurityBalance({
 		account: brokerageAccount.id,

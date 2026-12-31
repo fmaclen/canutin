@@ -22,8 +22,7 @@
 	const currenciesContext = getCurrenciesContext();
 	const exchangeRatesContext = getExchangeRatesContext();
 
-	// Totals climb as these stores first load, which is not the total changing. NumberFlow also only
-	// draws the digits 0-9 laid out left to right, so other numerals stay as plain text.
+	// NumberFlow would draw other numerals as 0-9, and right-to-left amounts out of order
 	const canAnimate = $derived(
 		!accountsContext.isLoading &&
 			!securitiesContext.isLoading &&
@@ -41,11 +40,7 @@
 </script>
 
 {#if canAnimate}
-	<!-- NumberFlow takes up the space, so a number that gains or loses a character grows from the side it
-	     is aligned to. The transparent text over it is what gets read aloud, selected and copied. The
-	     negative margin cancels the fade area NumberFlow adds above and below the digits, which would
-	     make the line taller. NumberFlow would draw a negative zero as "-0" where the text says "0". Both
-	     take the outer font because app.css sets one on every element. -->
+	<!-- `|| 0` because NumberFlow draws a negative zero as "-0" -->
 	<span class="relative font-mono whitespace-nowrap uppercase"
 		><span class="absolute inset-0 [font-family:inherit] text-transparent">{formattedValue}</span
 		><NumberFlow

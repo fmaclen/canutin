@@ -519,8 +519,6 @@ class TradesContext {
 		});
 	}
 
-	// What the totals describe. The downloaded rows lag behind a filter change, so the filter they were
-	// requested with counts too: until both settle, a new total is not the previous one changing.
 	get totalsKey() {
 		return JSON.stringify([this.activeFilter, this._summaryFilter]);
 	}

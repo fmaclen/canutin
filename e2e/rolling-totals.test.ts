@@ -54,7 +54,6 @@ test('cashflow and balance sheet totals roll as transactions arrive', async ({ p
 	await expect(drawnDigits(surplus)).toHaveText([...'200']);
 	await expect(page.locator('html')).not.toHaveAttribute('data-rolls');
 
-	// Expenses did not change, so they stay still
 	await addTransaction(600);
 	await expect(drawnDigits(income)).toHaveText([...'350']);
 	await expect(drawnDigits(surplus)).toHaveText([...'300']);
@@ -62,7 +61,6 @@ test('cashflow and balance sheet totals roll as transactions arrive', async ({ p
 	await expect(rollingDigits(surplus)).toHaveAttribute('data-rolls', '1');
 	await expect(rollingDigits(expenses)).not.toHaveAttribute('data-rolls');
 
-	// Another period is another total, so its digits are simply there
 	await page.getByRole('tab', { name: '3M' }).click();
 	await expect(drawnDigits(income)).toHaveText([...'700']);
 	await expect(rollingDigits(income)).not.toHaveAttribute('data-rolls');
@@ -74,7 +72,6 @@ test('cashflow and balance sheet totals roll as transactions arrive', async ({ p
 	await expect(drawnDigits(cash)).toHaveText([...'1800']);
 	await expect(rollingDigits(cash)).not.toHaveAttribute('data-rolls');
 
-	// The group and its subtotal roll, the account they add up does not
 	await addTransaction(400);
 	await expect(drawnDigits(cash)).toHaveText([...'2200']);
 	await expect(drawnDigits(checking)).toHaveText([...'2200']);
@@ -135,7 +132,6 @@ test('filtered totals roll with new data but not from one filter to another', as
 		['Transactions', addTransaction],
 		['Trades', addTrade]
 	] as const) {
-		// The count covers totals that were on screen only for a moment, like the zero between two accounts
 		await page.evaluate(() => delete document.documentElement.dataset.rolls);
 		await goToPageViaSidebar(page, label);
 		await expect(drawnDigits(net)).toHaveText([...'57000']);
@@ -218,7 +214,6 @@ test('totals in a custom currency wait for slow exchange rates, then roll with n
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByText('Settings updated')).toBeVisible();
 
-	// Cashflow is on screen before the rates that convert it, so for a moment it adds up to nothing
 	const rates = Promise.withResolvers<void>();
 	await page.route('**/api/collections/exchangeRates/records*', async (route) => {
 		await rates.promise;
