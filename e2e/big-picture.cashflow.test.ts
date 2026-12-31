@@ -345,3 +345,39 @@ test('recipient sees inverse shared account cashflow in per-month income and exp
 	await expect(page.getByRole('region', { name: 'Expenses per month' })).toContainText('$100');
 	await expect(page.getByRole('region', { name: 'Surplus per month' })).toContainText('$100');
 });
+
+test('cashflow chart grows with the window up to a limit and leaves the trailing cashflow in view', async ({
+	page
+}) => {
+	const user = await seedUser('clementina');
+	const account = await seedAccount({
+		name: 'Window Checking',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		owner: user.id,
+		balanceType: 'Checking'
+	});
+	await seedTransaction({
+		account: account.id,
+		owner: user.id,
+		date: isoFirstOfMonth(0),
+		description: 'Window income',
+		value: 1000
+	});
+
+	await page.goto('/');
+	await signIn(page, user.email);
+	const column = page.getByRole('link', { name: `${getExpectedPeriodLabel(0)}: $1,000` });
+	const heightAt = async (width: number, height: number) => {
+		await page.setViewportSize({ width, height });
+		return (await column.boundingBox())!.height;
+	};
+	const compact = await heightAt(1440, 700);
+	expect(await heightAt(390, 700)).toBe(compact);
+
+	expect(await heightAt(1440, 960)).toBeGreaterThan(compact * 1.5);
+	await expect(page.getByRole('region', { name: 'Surplus per month' })).toBeInViewport({
+		ratio: 1
+	});
+
+	expect(await heightAt(1440, 1600)).toBe(await heightAt(1440, 1200));
+});

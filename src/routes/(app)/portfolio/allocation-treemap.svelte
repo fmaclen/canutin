@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { hierarchy } from 'd3-hierarchy';
-	import { ChartCore } from 'layerchart';
+	import { ChartCore, type ChartState } from 'layerchart';
 	import { Treemap } from 'layerchart/hierarchy';
 
 	import { resolve } from '$app/paths';
@@ -8,6 +8,7 @@
 	import Currency from '$lib/components/currency.svelte';
 	import NumberDisplay from '$lib/components/number.svelte';
 	import * as Tooltip from '$lib/components/ui/tooltip';
+	import { getExchangeRatesContext } from '$lib/exchange-rates.svelte';
 	import { getFormattingLocale } from '$lib/interface-preferences.svelte';
 	import { m } from '$lib/paraglide/messages';
 	import type { SecurityAggregate } from '$lib/securities.svelte';
@@ -35,6 +36,10 @@
 			.sort((a, b) => (b.value ?? 0) - (a.value ?? 0))
 	);
 
+	const fx = getExchangeRatesContext();
+	let context = $state<ChartState<unknown>>();
+	const layoutKey = $derived([mode, fx.canConvert, context?.width, context?.height].join());
+
 	function formatAllocation(value: number) {
 		return `${((value / total) * 100).toLocaleString(getFormattingLocale(), {
 			minimumFractionDigits: 1,
@@ -45,10 +50,10 @@
 
 <div class="h-[30vh] min-h-96 w-full">
 	<Tooltip.Provider>
-		<ChartCore>
+		<ChartCore bind:context>
 			<Treemap hierarchy={root} paddingInner={2}>
 				{#snippet children({ nodes })}
-					{#each nodes as node ('id' in node.data ? node.data.id : 'root')}
+					{#each nodes as node ('id' in node.data ? layoutKey + node.data.id : 'root')}
 						{#if 'id' in node.data}
 							{@const row = node.data}
 							{@const width = node.x1 - node.x0}
@@ -69,7 +74,7 @@
 											{...props}
 											href={resolve(`/securities/${row.id}`)}
 											aria-label="{row.name}: {formatCurrency(row.value ?? 0, 2)}"
-											class="focus-visible:ring-ring/70 absolute flex flex-col gap-0.5 overflow-hidden rounded-xs p-1.5 transition-[filter] hover:brightness-110 focus-visible:z-10 focus-visible:ring-2 focus-visible:outline-none"
+											class="tile focus-visible:ring-ring/70 absolute flex flex-col gap-0.5 overflow-hidden rounded-xs p-1.5 hover:brightness-110 focus-visible:z-10 focus-visible:ring-2 focus-visible:outline-none"
 											style="left: {node.x0}px; top: {node.y0}px; width: {width}px; height: {height}px; background-color: {fill}"
 										>
 											<!-- Gate only on vertical fit per line; horizontal overflow ellipsizes -->
@@ -155,3 +160,20 @@
 		</ChartCore>
 	</Tooltip.Provider>
 </div>
+
+<style>
+	.tile {
+		transition:
+			filter 150ms,
+			left 500ms ease-out,
+			top 500ms ease-out,
+			width 500ms ease-out,
+			height 500ms ease-out;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.tile {
+			transition: filter 150ms;
+		}
+	}
+</style>

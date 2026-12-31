@@ -16,6 +16,7 @@
 	import * as Table from '$lib/components/ui/table/index';
 	import * as Tabs from '$lib/components/ui/tabs/index';
 	import * as Tooltip from '$lib/components/ui/tooltip/index.js';
+	import { getExchangeRatesContext } from '$lib/exchange-rates.svelte';
 	import { m } from '$lib/paraglide/messages';
 	import {
 		PlaidConnectionsStatusOptions,
@@ -29,6 +30,7 @@
 	type BalanceGroup = 'CASH' | 'DEBT' | 'INVESTMENT' | 'OTHER';
 
 	const accountsContext = getAccountsContext();
+	const fx = getExchangeRatesContext();
 
 	const groupMeta: Record<
 		BalanceGroup,
@@ -338,8 +340,16 @@
 										</Table.Row>
 									</Table.Header>
 									<Table.Body>
-										{#each rowsForOption as row (row.id)}
-											<Table.Row class={row.participantExcluded || row.closed ? 'bg-muted/30' : ''}>
+										<Table.SlidingRows
+											isSettled={fx.canConvert &&
+												(sort.column !== 'transactions' || transactionsCounts.size > 0)}
+											rows={rowsForOption}
+											rowClass={(row) =>
+												row.participantExcluded || row.closed
+													? 'from-muted/30 to-muted/30 bg-linear-to-r'
+													: ''}
+										>
+											{#snippet children(row)}
 												<Table.Cell>
 													<RecordLink
 														type="account"
@@ -468,8 +478,8 @@
 														/>
 													{/if}
 												</Table.Cell>
-											</Table.Row>
-										{/each}
+											{/snippet}
+										</Table.SlidingRows>
 									</Table.Body>
 								</Table.Root>
 							</div>

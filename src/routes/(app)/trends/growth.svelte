@@ -121,7 +121,7 @@
 			memberSeries = nextMemberSeries;
 	}
 
-	$effect(() => recomputeSeries());
+	$effect.pre(() => recomputeSeries());
 </script>
 
 <!-- NOTE: reference the raw tokens (--cash, not --color-cash): ChartStyle re-emits each config

@@ -29,7 +29,7 @@ export type CashflowWindow = {
 const CASHFLOW_PERIODS = 13;
 
 export type CashflowPeriod = {
-	id: number;
+	id: string;
 	month: Date;
 	income: number;
 	expenses: number;
@@ -171,7 +171,7 @@ export function computeAveragesFromTransactions(
 		};
 
 		periods.push({
-			id: i,
+			id: periodKey,
 			month,
 			income: monthSums.income,
 			expenses: monthSums.expenses,

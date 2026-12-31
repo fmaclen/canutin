@@ -162,9 +162,12 @@
 			</Table.Row>
 		</Table.Header>
 		<Table.Body>
-			{#each rows as row (row.id)}
-				{@const gainLossPercent = gainLossPercentOrNull(row.gainLoss, row.costBasis)}
-				<Table.Row>
+			<Table.SlidingRows
+				isSettled={fx.canConvert}
+				rows={rows as Array<PositionRow | AggregatePositionRow>}
+			>
+				{#snippet children(row)}
+					{@const gainLossPercent = gainLossPercentOrNull(row.gainLoss, row.costBasis)}
 					{#if entity === 'aggregate' && 'accounts' in row}
 						<Table.Cell>
 							<Link
@@ -299,8 +302,8 @@
 							/>
 						{/if}
 					</Table.Cell>
-				</Table.Row>
-			{/each}
+				{/snippet}
+			</Table.SlidingRows>
 		</Table.Body>
 	</Table.Root>
 </div>

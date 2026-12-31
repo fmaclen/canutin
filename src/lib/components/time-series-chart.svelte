@@ -1,17 +1,18 @@
 <script lang="ts" generics="T extends { date: Date }">
 	import { scaleUtc } from 'd3-scale';
-	import { curveBumpX, line } from 'd3-shape';
 	import { LineChart, type ChartState } from 'layerchart';
 	import { createAttachmentKey } from 'svelte/attachments';
 	import type { HTMLAttributes } from 'svelte/elements';
 
 	import Currency from '$lib/components/currency.svelte';
 	import Empty from '$lib/components/empty.svelte';
+	import LiveLine from '$lib/components/live-line.svelte';
 	import PeriodTabs, { slicePeriodRows, type PeriodKey } from '$lib/components/period-tabs.svelte';
 	import SectionTitle from '$lib/components/section-title.svelte';
 	import { axisTicks } from '$lib/components/ui/chart/chart-utils.js';
 	import * as Chart from '$lib/components/ui/chart/index.js';
 	import Skeleton from '$lib/components/ui/skeleton/skeleton.svelte';
+	import { getExchangeRatesContext } from '$lib/exchange-rates.svelte';
 	import { IsMobile } from '$lib/hooks/is-mobile.svelte.js';
 	import { getFormattingLocale } from '$lib/interface-preferences.svelte';
 	import { m } from '$lib/paraglide/messages';
@@ -59,6 +60,7 @@
 		showLegend?: boolean;
 	} = $props();
 
+	const fx = getExchangeRatesContext();
 	const windowedRows = $derived(slicePeriodRows(rows, period, maxStart));
 	const firstRow = $derived(windowedRows[0] ?? null);
 	const lastRow = $derived(windowedRows.at(-1) ?? null);
@@ -236,6 +238,19 @@
 		if (lastYDomain && lastYDomain[0] === next[0] && lastYDomain[1] === next[1]) return lastYDomain;
 		return (lastYDomain = next);
 	});
+
+	function layoutKeyOf(context: ChartState<T>) {
+		return [
+			context.width,
+			context.height,
+			period,
+			fx.canConvert,
+			windowedRows.length,
+			+(firstRow?.date ?? 0),
+			+(lastRow?.date ?? 0),
+			...visibleKeys
+		].join();
+	}
 
 	// Y labels overlay the plot, so they trade precision for width: $200,000 becomes
 	// $200K. A unit only applies ten times above its own size, which keeps every label at two
@@ -417,33 +432,36 @@
 							and the y scale extrapolates past its domain, so the rule would still be
 							drawn - stranded under the marks by the domain's padding, or off-plot -->
 							{#if yExtent !== null && yExtent.min < 0 && yExtent.max > 0}
-								{@const y = context.yScale(0)}
-								<line x1={0} y1={y} x2={context.width} y2={y} class="stroke-border/50" />
+								{#key layoutKeyOf(context)}
+									<line
+										x2={context.width}
+										class="glide stroke-border/50"
+										style="transform: translateY({context.yScale(0)}px)"
+									/>
+								{/key}
 							{/if}
 						{/snippet}
 						{#snippet marks({ context })}
 							{@const { xScale, yScale } = context}
+							{@const layoutKey = layoutKeyOf(context)}
 							{#each series.filter((s) => context.series.isVisible(s.key)) as s (s.key)}
-								<path
-									d={line<T>(
-										(row) => xScale(row.date),
-										(row) => yScale(s.value(row))
-									).curve(curveBumpX)(windowedRows)}
-									fill="none"
-									stroke={s.color}
-									stroke-width={1.25}
+								<LiveLine
+									{layoutKey}
+									points={windowedRows.map((row) => [xScale(row.date), yScale(s.value(row))])}
+									color={s.color}
 								/>
 							{/each}
 						{/snippet}
 						{#snippet axis({ context })}
 							{@const [yMin, yMax] = context.yScale.domain()}
+							{@const layoutKey = layoutKeyOf(context)}
 							<!-- Without a gutter to sit in, the y labels overlay the plot: flush with its left
 							edge, resting just above their own tick, with a background-colored halo so they
 							stay legible where a line runs underneath -->
-							{#each axisTicks(yMin, yMax) as tick (tick)}
+							{#each axisTicks(yMin, yMax) as tick (layoutKey + tick)}
 								<text
-									y={context.yScale(tick) - 7.5}
-									class="fill-muted-foreground stroke-background! stroke-2 text-xs [paint-order:stroke]"
+									class="glide fill-muted-foreground stroke-background! stroke-2 text-xs [paint-order:stroke]"
+									style="transform: translateY({context.yScale(tick) - 7.5}px)"
 									>{formatCompactAxisValue(tick)}</text
 								>
 							{/each}
@@ -578,3 +596,15 @@
 		</Chart.Container>
 	</div>
 {/if}
+
+<style>
+	.glide {
+		transition: transform 500ms cubic-bezier(0.215, 0.61, 0.355, 1);
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.glide {
+			transition: none;
+		}
+	}
+</style>

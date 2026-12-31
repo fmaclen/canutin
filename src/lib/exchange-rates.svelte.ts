@@ -94,6 +94,10 @@ class ExchangeRatesContext {
 		return this._isLoaded;
 	}
 
+	get canConvert() {
+		return this._isLoaded && this._currencies.isLoaded;
+	}
+
 	rate(currency: string, date: string) {
 		if (currency === 'USD') return 1;
 		const points = this._byCurrency[currency];
