@@ -2,6 +2,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { getAccountCashflowContext } from '$lib/account-cashflow.svelte';
+	import { getBalanceGroupMeta } from '$lib/account-utils';
 	import { getAccountsContext } from '$lib/accounts.svelte';
 	import {
 		advanceTrendSecurityValue,
@@ -12,14 +13,16 @@
 	import { formatNativeCurrency } from '$lib/components/currency';
 	import Currency from '$lib/components/currency.svelte';
 	import Empty from '$lib/components/empty.svelte';
+	import KeyValue from '$lib/components/key-value.svelte';
 	import Link from '$lib/components/link.svelte';
+	import Number from '$lib/components/number.svelte';
 	import PositionsTable from '$lib/components/positions-table.svelte';
 	import SectionTitle from '$lib/components/section-title.svelte';
 	import Section from '$lib/components/section.svelte';
 	import SharedRecordReadonlyBanner from '$lib/components/shared-record-readonly-banner.svelte';
 	import TableViewAll from '$lib/components/table-view-all.svelte';
 	import TimeSeriesChart from '$lib/components/time-series-chart.svelte';
-	import { badgeVariants } from '$lib/components/ui/badge/index.js';
+	import { Badge, badgeVariants } from '$lib/components/ui/badge/index.js';
 	import { Skeleton } from '$lib/components/ui/skeleton/index.js';
 	import * as Table from '$lib/components/ui/table/index';
 	import { getExchangeRatesContext } from '$lib/exchange-rates.svelte';
@@ -70,18 +73,18 @@
 	const SAMPLE_LIMIT = 5;
 
 	let transactionSamples = $state<TransactionSample[]>([]);
-	let transactionTotal = $state(0);
+	let transactionTotal = $state<number | null>(null);
 	let tradeSamples = $state<TradeSample[]>([]);
-	let tradeTotal = $state(0);
+	let tradeTotal = $state<number | null>(null);
 	let samplesLoading = $state(true);
 
 	$effect(() => {
 		const id = accountId;
 		let cancelled = false;
 		transactionSamples = [];
-		transactionTotal = 0;
+		transactionTotal = null;
 		tradeSamples = [];
-		tradeTotal = 0;
+		tradeTotal = null;
 		samplesLoading = true;
 		if (!id) return;
 		void (async () => {
@@ -333,14 +336,21 @@
 		};
 	});
 
-	const positionsBalances = $derived(
+	const securityBalances = $derived(
 		account
 			? securitiesContext.securities.flatMap((security) =>
 					securitiesContext
 						.getAccountBalances(security.id)
-						.filter((balance) => balance.accountId === account.id && balance.quantity !== 0)
+						.filter((balance) => balance.accountId === account.id)
 				)
 			: []
+	);
+	const positionsBalances = $derived(securityBalances.filter((balance) => balance.quantity !== 0));
+	const lastUpdated = $derived(
+		[account?.balanceAsOf, ...securityBalances.map((balance) => balance.asOf)]
+			.filter(Boolean)
+			.sort()
+			.at(-1)
 	);
 	type PositionSortColumn =
 		| 'asOf'
@@ -418,6 +428,54 @@
 {/if}
 
 <Section>
+	<SectionTitle title={m.overview_section_summary()} />
+	<div
+		role="region"
+		aria-label={m.overview_section_summary()}
+		class="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4"
+	>
+		<KeyValue
+			title={m.summary_current_balance()}
+			value={account?.displayBalance ?? null}
+			variant="outline"
+			decimalScale={2}
+			isConverted={account?.isConverted}
+			isUnconverted={account?.isUnconverted}
+			missingCurrency={account?.missingCurrency}
+			nativeCurrency={account?.balance === null ? undefined : account?.currency}
+			nativeValue={account?.balance ?? undefined}
+			isLoading={!loaded || securitiesContext.isLoading}
+		/>
+		<KeyValue
+			title={m.summary_last_updated()}
+			variant="outline"
+			isLoading={!loaded || securitiesContext.isLoading}
+		>
+			{#if lastUpdated}
+				<Number value={formatDate(lastUpdated)} />
+			{:else}
+				<span class="text-muted-foreground">~</span>
+			{/if}
+		</KeyValue>
+		<KeyValue
+			title={isInvestmentAccount
+				? m.trades_summary_count_label()
+				: m.transactions_summary_count_label()}
+			value={isInvestmentAccount ? tradeTotal : transactionTotal}
+			variant="outline"
+			format="number"
+			isLoading={!loaded || samplesLoading}
+		/>
+		<KeyValue title={m.accounts_label_balance_group()} variant="outline" isLoading={!loaded}>
+			{#if account}
+				{@const group = getBalanceGroupMeta()[account.balanceGroup]}
+				<Badge variant={group.variant} class="-my-1 align-middle">{group.label}</Badge>
+			{/if}
+		</KeyValue>
+	</div>
+</Section>
+
+<Section>
 	<!-- The USD fallback is never hit: the chart only renders once the account has loaded -->
 	<TimeSeriesChart
 		title={m.balance_history_section_title()}
@@ -473,7 +531,7 @@
 		<SectionTitle title={m.account_section_recent_trades()} />
 		{#if !loaded || samplesLoading || !account}
 			<Skeleton class="h-64" showSpinner />
-		{:else if tradeRows.length > 0}
+		{:else if tradeTotal !== null && tradeRows.length > 0}
 			<div class="full-bleed bg-background overflow-hidden rounded-sm shadow-md">
 				<Table.Root class="pin-last-column">
 					<Table.Header>
@@ -587,7 +645,7 @@
 		<SectionTitle title={m.account_section_recent_transactions()} />
 		{#if !loaded || samplesLoading || !account}
 			<Skeleton class="h-64" showSpinner />
-		{:else if transactionRows.length > 0}
+		{:else if transactionTotal !== null && transactionRows.length > 0}
 			<div class="full-bleed bg-background overflow-hidden rounded-sm shadow-md">
 				<Table.Root class="pin-last-column">
 					<Table.Header>
