@@ -6,7 +6,6 @@
 	import Currency from '$lib/components/currency.svelte';
 	import { Skeleton } from '$lib/components/ui/skeleton';
 	import * as Tooltip from '$lib/components/ui/tooltip';
-	import { getExchangeRatesContext } from '$lib/exchange-rates.svelte';
 	import { IsMobile } from '$lib/hooks/is-mobile.svelte.js';
 	import { getFormattingLocale } from '$lib/interface-preferences.svelte';
 	import { m } from '$lib/paraglide/messages';
@@ -15,7 +14,6 @@
 	const chartHeight = 'h-[30vh] max-h-[435px] min-h-[220px] lg:h-[max(30vh,calc(100vh-552px))]';
 
 	const cashflow = getCashflowContext();
-	const fx = getExchangeRatesContext();
 	const periods = $derived(cashflow.periods);
 
 	// Tracks the `sm` breakpoint, below which the chart runs edge to edge
@@ -142,7 +140,7 @@
 				class="grid h-full"
 				style="grid-template-columns: repeat({chartData.length}, minmax(0, 1fr));"
 			>
-				{#each chartData as period, i (`${period.id}|${fx.canConvert}`)}
+				{#each chartData as period, i (`${period.id}|${cashflow.arePeriodsConverted}`)}
 					{@const isHovered = hoveredIndex === i}
 					{@const isDecember = period.month.getMonth() === 11}
 					{@const isLastColumn = i === chartData.length - 1}

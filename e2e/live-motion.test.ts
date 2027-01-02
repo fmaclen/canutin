@@ -53,30 +53,76 @@ async function watchMotion(page: Page) {
 	});
 }
 
-async function countRedraws(page: Page) {
-	await page.addInitScript(() => {
-		new MutationObserver((changes) => {
-			const charts = new Set(
-				changes
-					.filter(({ target }) => (target as Element).hasAttribute('stroke'))
-					.map(({ target }) => (target as Element).closest<HTMLElement>('[data-chart-period]')!)
-			);
-			for (const { dataset } of charts) dataset.redraws = String(Number(dataset.redraws ?? 0) + 1);
-		}).observe(document, { attributeFilter: ['d'], subtree: true });
+async function holdFrames(page: Page) {
+	await page.evaluate(() => {
+		const requestFrame = window.requestAnimationFrame.bind(window);
+		const held: FrameRequestCallback[] = [];
+		let now = performance.now();
+		window.requestAnimationFrame = (callback) => held.push(callback);
+		performance.now = () => now;
+		document.addEventListener('run-frame', (event) => {
+			now += (event as CustomEvent<number>).detail;
+			for (const callback of held.splice(0)) callback(now);
+		});
+		document.addEventListener('paint', (event) => {
+			const { detail: painted } = event as CustomEvent<() => void>;
+			requestFrame(() => requestFrame(painted));
+		});
 	});
 }
 
-function redraws(chart: Locator) {
-	return chart.evaluate((element: HTMLElement) => Number(element.dataset.redraws ?? 0));
+async function runFrame(page: Page, milliseconds: number) {
+	await page.evaluate(
+		(detail) => document.dispatchEvent(new CustomEvent('run-frame', { detail })),
+		milliseconds
+	);
 }
 
-function clearRedraws(chart: Locator) {
-	return chart.evaluate((element: HTMLElement) => delete element.dataset.redraws);
+async function waitForPaint(page: Page) {
+	await page.evaluate(
+		() =>
+			new Promise<void>((detail) => document.dispatchEvent(new CustomEvent('paint', { detail })))
+	);
 }
 
-async function waitOutGlide(page: Page) {
-	const glideEnd = await page.evaluate(() => performance.now() + 1000);
-	await page.waitForFunction((end) => performance.now() > end, glideEnd);
+async function drawnLines(charts: Locator) {
+	return charts.evaluateAll((elements) =>
+		elements.map((element) =>
+			[...element.querySelectorAll('path[stroke]')].flatMap((line) =>
+				line
+					.getAttribute('d')!
+					.match(/-?[\d.]+/g)!
+					.map(Number)
+			)
+		)
+	);
+}
+
+async function expectInPlace(page: Page, charts: Locator) {
+	await waitForPaint(page);
+	const placed = await drawnLines(charts);
+	await runFrame(page, 1);
+	await runFrame(page, 1000);
+	expect(await drawnLines(charts)).toEqual(placed);
+}
+
+async function expectGlide(page: Page, charts: Locator, update: () => Promise<void>) {
+	const before = await drawnLines(charts);
+	await update();
+	await waitForPaint(page);
+	expect(await drawnLines(charts)).toEqual(before);
+
+	await runFrame(page, 100);
+	const midway = await drawnLines(charts);
+	await runFrame(page, 1000);
+	const after = await drawnLines(charts);
+	for (const [index, start] of before.entries()) {
+		const travels = start.map((from, point) => Math.abs(after[index][point] - from));
+		const farthest = travels.indexOf(Math.max(...travels));
+		const [low, high] = [start[farthest], after[index][farthest]].sort((a, b) => a - b);
+		expect(midway[index][farthest]).toBeGreaterThan(low);
+		expect(midway[index][farthest]).toBeLessThan(high);
+	}
 }
 
 async function holdBack(page: Page, collection: string) {
@@ -250,7 +296,6 @@ test('chart lines move with new balances, and redraw at once for anything else',
 	await setBalance(checking.id, 20, 3000);
 	await setBalance(loan.id, 300, -2000);
 
-	await countRedraws(page);
 	await page.goto('/');
 	await signIn(page, user.email);
 	await goToPageViaSidebar(page, 'Trends');
@@ -259,42 +304,39 @@ test('chart lines move with new balances, and redraw at once for anything else',
 	const cashLine = chart.locator('path[stroke="var(--cash)"]');
 	await expect(cashLine).toBeVisible();
 
-	await clearRedraws(chart);
+	await holdFrames(page);
 	await page.getByRole('tab', { name: '6M' }).first().click();
 	await expect(chart).toHaveAttribute('data-chart-period', '6m');
+	await expectInPlace(page, chart);
+
 	await chart.getByRole('button', { name: 'Debt' }).click();
 	await expect(cashLine).toHaveCount(0);
+	await expectInPlace(page, chart);
+
 	await chart.getByRole('button', { name: 'Debt' }).click();
 	await expect(cashLine).toBeVisible();
-	const { width, height } = page.viewportSize()!;
+	await expectInPlace(page, chart);
+
 	const drawnWidth = () => chart.locator('svg').first().getAttribute('width');
+	const resizeChart = (width: string) =>
+		chart.evaluate((element, width) => (element.style.width = width), width);
 	const widthBefore = await drawnWidth();
-	await page.setViewportSize({ width: width - 40, height });
-	await expect.poll(drawnWidth).not.toBe(widthBefore);
-	expect(await redraws(chart)).toBeLessThanOrEqual(5);
+	await resizeChart('300px');
+	await expect.poll(drawnWidth).toBe('300');
+	await expectInPlace(page, chart);
 
-	await clearRedraws(chart);
-	await setBalance(checking.id, 0, 9000);
-	await expect(chart).toHaveAttribute('data-chart-end-value', '7000');
-	await expect.poll(() => redraws(chart)).toBeGreaterThan(5);
-
-	await page.evaluate(() => {
-		const requestFrame = window.requestAnimationFrame.bind(window);
-		const held: FrameRequestCallback[] = [];
-		window.requestAnimationFrame = (callback) => held.push(callback);
-		document.addEventListener('release-frames', () => {
-			window.requestAnimationFrame = requestFrame;
-			held.forEach(requestFrame);
-		});
+	await expectGlide(page, chart, async () => {
+		await setBalance(checking.id, 0, 9000);
+		await expect(chart).toHaveAttribute('data-chart-end-value', '7000');
 	});
+
 	await setBalance(checking.id, 0, 5000);
 	await expect(chart).toHaveAttribute('data-chart-end-value', '3000');
 	await setBalance(checking.id, 0, 90000);
 	await expect(chart).toHaveAttribute('data-chart-end-value', '88000');
-	await page.setViewportSize({ width, height });
+	await resizeChart('');
 	await expect.poll(drawnWidth).toBe(widthBefore);
-	await page.evaluate(() => document.dispatchEvent(new Event('release-frames')));
-	await waitOutGlide(page);
+	await expectInPlace(page, chart);
 	const line = chart.locator('path[stroke="var(--foreground)"]');
 	const settled = (await line.getAttribute('d'))!;
 
@@ -302,10 +344,12 @@ test('chart lines move with new balances, and redraw at once for anything else',
 	await goToPageViaSidebar(page, 'Trends');
 	await page.getByRole('tab', { name: '6M' }).first().click();
 	await expect(line).toHaveAttribute('d', settled);
-	await clearRedraws(chart);
+
+	await holdFrames(page);
 	await setBalance(checking.id, 0, 4000);
 	await expect(chart).toHaveAttribute('data-chart-end-value', '2000');
-	expect(await redraws(chart)).toBe(1);
+	await expect(line).not.toHaveAttribute('d', settled);
+	await expectInPlace(page, chart);
 });
 
 test('portfolio rows and allocation tiles move with new values, not when the mode changes', async ({
@@ -524,11 +568,10 @@ test('Trends lines stay put while rates or currencies arrive late, then move wit
 	const setTeasel = await seedCash('Teasel Acorns', 'ACORN', [900, 100, 400]);
 	await seedCash('Teasel Checking', 'USD', [200, 3000, 500]);
 
-	await countRedraws(page);
 	await page.goto('/');
 	await signIn(page, user.email);
 	const growth = page.locator('[data-growth-chart]');
-	const charts = [growth, page.locator('[data-group-chart="cash"]')];
+	const charts = page.locator('[data-growth-chart], [data-group-chart="cash"]');
 	for (const collection of ['exchangeRates', 'currencies']) {
 		const sendLate = await holdBack(page, collection);
 		await Promise.all([
@@ -542,23 +585,98 @@ test('Trends lines stay put while rates or currencies arrive late, then move wit
 		if (collection === 'currencies')
 			await expect(growth).toHaveAttribute('data-chart-end-value', '500');
 
+		await holdFrames(page);
 		await sendLate();
 		await expect(growth).toHaveAttribute('data-chart-end-value', '8500');
-		await waitOutGlide(page);
-		for (const chart of charts) expect(await redraws(chart)).toBeLessThanOrEqual(3);
+		await expect(charts).toHaveCount(2);
+		await expectInPlace(page, charts);
 
-		for (const chart of charts) await clearRedraws(chart);
-		await setTeasel(600, 0);
-		await expect(growth).toHaveAttribute('data-chart-end-value', '12500');
-		for (const chart of charts) await expect.poll(() => redraws(chart)).toBeGreaterThan(5);
-		await waitOutGlide(page);
+		await expectGlide(page, charts, async () => {
+			await setTeasel(600, 0);
+			await expect(growth).toHaveAttribute('data-chart-end-value', '12500');
+		});
 
 		await page.emulateMedia({ reducedMotion: 'reduce' });
-		for (const chart of charts) await clearRedraws(chart);
+		const beforeReduced = await drawnLines(charts);
 		await setTeasel(400, 0);
 		await expect(growth).toHaveAttribute('data-chart-end-value', '8500');
-		await waitOutGlide(page);
-		for (const chart of charts) expect(await redraws(chart)).toBe(1);
+		await expect.poll(() => drawnLines(charts)).not.toEqual(beforeReduced);
+		await expectInPlace(page, charts);
 		await page.emulateMedia({ reducedMotion: null });
 	}
+});
+
+test('cash flow bars stay still when rates arrive while transactions are being refreshed', async ({
+	page
+}) => {
+	const user = await seedUser('florian');
+	const owner = user.id;
+	const now = new Date().toISOString();
+	await seedCurrency({ owner, code: 'ACORN', name: 'Acorn', autoUpdate: false });
+	await seedExchangeRate({ owner, currency: 'ACORN', date: now, rate: 0.05 });
+	const lastMonth = addMonths(startOfMonth(new UTCDate()), -1);
+	const addTransaction = async (name: string, currency: string, value: number) => {
+		const { id } = await seedAccount({
+			name,
+			balanceGroup: AccountsBalanceGroupOptions.CASH,
+			balanceType: 'Checking',
+			owner,
+			currency
+		});
+		await seedAccountBalance({ account: id, owner, asOf: now, value });
+		return () =>
+			seedTransaction({
+				account: id,
+				owner,
+				date: addDays(lastMonth, currency === 'USD' ? -20 : 9).toISOString(),
+				description: `${name} sale`,
+				value
+			});
+	};
+	await (
+		await addTransaction('Bramble Dollars', 'USD', 1000)
+	)();
+	const sellAcorns = await addTransaction('Bramble Acorns', 'ACORN', 100);
+	await sellAcorns();
+
+	await watchMotion(page);
+	await page.goto('/');
+	await signIn(page, user.email);
+	const rates = Promise.withResolvers<void>();
+	let transactions = Promise.withResolvers<void>();
+	transactions.resolve();
+	await page.route('**/api/collections/exchangeRates/records*', async (route) => {
+		await rates.promise;
+		await route.continue();
+	});
+	await page.route('**/api/collections/transactions/records*', async (route) => {
+		await transactions.promise;
+		await route.continue();
+	});
+	await goToPageViaSidebar(page, 'Big picture');
+	const column = page.getByRole('link', { name: `${format(lastMonth, 'MMMM yyyy')}:` });
+	await expect(column).toHaveAccessibleName(/\$0$/);
+
+	transactions = Promise.withResolvers<void>();
+	const refresh = page.waitForRequest('**/api/collections/transactions/records*');
+	await sellAcorns();
+	await refresh;
+	rates.resolve();
+	const cash = page.getByRole('region', { name: 'Cash', exact: true });
+	await expect(cash.getByText('$3,000', { exact: true })).toBeVisible();
+	const waitOutTransition = async () => {
+		const end = await page.evaluate(() => performance.now() + 1000);
+		await page.waitForFunction((end) => performance.now() > end, end);
+	};
+	await waitOutTransition();
+
+	transactions.resolve();
+	await expect(column).toHaveAccessibleName(/\$4,000$/);
+	await waitOutTransition();
+	await expect(page.locator('html')).not.toHaveAttribute('data-moved');
+
+	await sellAcorns();
+	await expect(column).toHaveAccessibleName(/\$6,000$/);
+	await expect(page.locator('html')).toHaveAttribute('data-moved');
+	await page.unrouteAll({ behavior: 'wait' });
 });

@@ -366,18 +366,38 @@ test('cashflow chart grows with the window up to a limit and leaves the trailing
 
 	await page.goto('/');
 	await signIn(page, user.email);
-	const column = page.getByRole('link', { name: `${getExpectedPeriodLabel(0)}: $1,000` });
+	await expect(page.getByRole('region', { name: 'Net worth' })).toBeVisible();
+	await page.evaluate(() => {
+		const frame = document.createElement('iframe');
+		frame.src = '/big-picture';
+		document.body.replaceChildren(frame);
+	});
+	const frame = page.frameLocator('iframe');
+	const column = frame.getByRole('link', { name: `${getExpectedPeriodLabel(0)}: $1,000` });
+	await expect(column).toBeVisible();
 	const heightAt = async (width: number, height: number) => {
-		await page.setViewportSize({ width, height });
+		await page.locator('iframe').evaluate(
+			(element, size) => {
+				element.style.cssText = `border: 0; width: ${size.width}px; height: ${size.height}px`;
+			},
+			{ width, height }
+		);
+		expect(await column.evaluate(() => [window.innerWidth, window.innerHeight])).toEqual([
+			width,
+			height
+		]);
 		return (await column.boundingBox())!.height;
 	};
 	const compact = await heightAt(1440, 700);
 	expect(await heightAt(390, 700)).toBe(compact);
 
 	expect(await heightAt(1440, 960)).toBeGreaterThan(compact * 1.5);
-	await expect(page.getByRole('region', { name: 'Surplus per month' })).toBeInViewport({
-		ratio: 1
-	});
+	const trailing = frame.getByRole('region', { name: 'Surplus per month' });
+	expect(
+		await trailing.evaluate(
+			(element) => window.innerHeight - element.getBoundingClientRect().bottom
+		)
+	).toBeGreaterThanOrEqual(0);
 
 	expect(await heightAt(1440, 1600)).toBe(await heightAt(1440, 1200));
 });
