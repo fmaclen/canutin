@@ -513,7 +513,7 @@ test('records keep their owner whether a session or a key edits them', async () 
 	}
 });
 
-test('a write key cannot delete an account or asset along with its bank link or shares', async () => {
+test('a write key cannot delete a record along with its bank link, shares or rules', async () => {
 	const ottokar = await seedUser('ottokar');
 	const fenna = await seedUser('fenna');
 	const admin = await getAdminPB();
@@ -551,8 +551,17 @@ test('a write key cannot delete an account or asset along with its bank link or 
 	} as const;
 	const accountShare = await seedAccountShare({ account: sharedAccount.id, ...share });
 	const assetShare = await seedAssetShare({ asset: sharedAsset.id, ...share });
+	const ruleAccount = await newAccount('In a rule');
+	const ruleLabel = await seedTransactionLabel({ name: 'Rides', owner: ottokar.id });
+	const rules = admin.collection('transactionRules');
+	const rule = { owner: ottokar.id, descriptionContains: 'uber', label: ruleLabel.id };
+	await rules.create(rule);
+	await rules.create({ ...rule, account: ruleAccount.id });
+	const ownRules = { filter: `owner='${ottokar.id}'` };
+	const rulesBefore = await rules.getFullList(ownRules);
 	const plainAccount = await newAccount('Plain');
 	const plainAsset = await newAsset('Plain van');
+	const plainLabel = await seedTransactionLabel({ name: 'Unused', owner: ottokar.id });
 
 	const session = (await getUserPB(ottokar.email)).authStore.token;
 	const { secret } = await createKey(session, 'write');
@@ -562,7 +571,9 @@ test('a write key cannot delete an account or asset along with its bank link or 
 		['accounts', linked.id],
 		['accounts', unlinked.id],
 		['accounts', sharedAccount.id],
-		['assets', sharedAsset.id]
+		['assets', sharedAsset.id],
+		['accounts', ruleAccount.id],
+		['transactionLabels', ruleLabel.id]
 	];
 	for (const [collection, id] of kept) {
 		const before = await admin.collection(collection).getOne(id);
@@ -571,9 +582,11 @@ test('a write key cannot delete an account or asset along with its bank link or 
 	}
 	expect(await admin.collection('accountShares').getOne(accountShare.id)).toEqual(accountShare);
 	expect(await admin.collection('assetShares').getOne(assetShare.id)).toEqual(assetShare);
+	expect(await rules.getFullList(ownRules)).toEqual(rulesBefore);
 
 	expect(await remove(secret, 'accounts', plainAccount.id)).toBe(204);
 	expect(await remove(secret, 'assets', plainAsset.id)).toBe(204);
+	expect(await remove(secret, 'transactionLabels', plainLabel.id)).toBe(204);
 	for (const [collection, id] of kept) {
 		expect(await remove(session, collection, id)).toBe(204);
 	}
@@ -582,7 +595,7 @@ test('a write key cannot delete an account or asset along with its bank link or 
 	});
 });
 
-test('a write key reverts an import only while nothing it created is linked or shared', async () => {
+test('a write key reverts an import only while nothing it created is linked, shared or in a rule', async () => {
 	const tancred = await seedUser('tancred');
 	const ysabel = await seedUser('ysabel');
 	const admin = await getAdminPB();
@@ -631,6 +644,17 @@ test('a write key reverts an import only while nothing it created is linked or s
 	const assetShare = await seedAssetShare({ asset: asset.id, ...share });
 	await refuses();
 	await admin.collection('assetShares').delete(assetShare.id);
+	const label = await seedTransactionLabel({ name: 'Rides', owner: tancred.id });
+	const rules = admin.collection('transactionRules');
+	const rule = await rules.create({
+		owner: tancred.id,
+		descriptionContains: 'uber',
+		account: account.id,
+		label: label.id
+	});
+	await refuses();
+	expect(await rules.getOne(rule.id)).toEqual(rule);
+	await rules.delete(rule.id);
 
 	const reverted = await send(secret, 'POST', '/api/canutin/import/revert', { sessionId });
 	expect(await reverted.json()).toEqual({ sessionId, deleted: 3 });
@@ -711,6 +735,11 @@ test('a write key cannot reach credentials, keys, shares, Plaid or live updates'
 		['POST', '/api/canutin/plaid/exchange', {}],
 		['POST', '/api/canutin/plaid/connections/abcdefghijklmno/sync'],
 		['DELETE', '/api/canutin/plaid/connections/abcdefghijklmno'],
+
+		['GET', '/api/collections/transactionRules/records'],
+		['POST', '/api/collections/transactionRules/records', {}],
+		['POST', '/api/canutin/transaction-rules/preview', { descriptionContains: 'uber' }],
+		['POST', '/api/canutin/transaction-rules/apply', { descriptionContains: 'uber' }],
 
 		['GET', '/api/realtime'],
 		['POST', '/api/realtime', {}],

@@ -313,27 +313,35 @@ func continueWithCurrentRecord(e *core.RecordRequestEvent, rule *string, check f
 	})
 }
 
-// checkAPIKeyDelete refuses to let an API key delete an account or asset that has a bank link or is
-// shared, because the link and the shares would disappear with it.
+// checkAPIKeyDelete refuses to let an API key delete a record along with a bank link, shares or
+// transaction rules, which keys cannot manage.
 func checkAPIKeyDelete(app core.App, auth, record *core.Record) error {
 	if auth == nil || auth.GetString(apiKeyScopeField) == "" {
 		return nil
 	}
-	shares, relation := "assetShares", "asset"
 	if record.Collection().Name == "accounts" {
-		shares, relation = "accountShares", "account"
 		for _, field := range bankLinkFields {
 			if record.GetString(field) != "" {
 				return apis.NewForbiddenError("API keys cannot delete an account with a bank connection", nil)
 			}
 		}
 	}
-	_, err := app.FindFirstRecordByData(shares, relation, record.Id)
-	if err == nil {
-		return apis.NewForbiddenError("API keys cannot delete a shared account or asset", nil)
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return apis.NewInternalServerError("Failed to check shares", err)
+	for _, dependent := range []struct{ parent, collection, relation, message string }{
+		{"accounts", "accountShares", "account", "API keys cannot delete a shared account or asset"},
+		{"assets", "assetShares", "asset", "API keys cannot delete a shared account or asset"},
+		{"accounts", "transactionRules", "account", "API keys cannot delete an account used by a transaction rule"},
+		{"transactionLabels", "transactionRules", "label", "API keys cannot delete a label used by a transaction rule"},
+	} {
+		if dependent.parent != record.Collection().Name {
+			continue
+		}
+		_, err := app.FindFirstRecordByData(dependent.collection, dependent.relation, record.Id)
+		if err == nil {
+			return apis.NewForbiddenError(dependent.message, nil)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return apis.NewInternalServerError("Failed to check "+dependent.collection, err)
+		}
 	}
 	return nil
 }

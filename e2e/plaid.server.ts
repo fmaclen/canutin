@@ -12,6 +12,7 @@ type PlaidRequestBody = {
 };
 
 const items = new Map<string, FakePlaidItem>();
+const heldSyncs = new Map<string, () => void>();
 
 function plaidError(errorCode: string) {
 	return Response.json(
@@ -105,10 +106,15 @@ Bun.serve({
 		if (pathname === '/_control') {
 			const item: FakePlaidItem = await request.json();
 			items.set(item.publicToken, item);
+			heldSyncs.get(item.publicToken)?.();
 			return new Response(null, { status: 204 });
 		}
 
 		const body: PlaidRequestBody = await request.json();
+		const publicToken = body.access_token?.replace('access-', '') ?? '';
+		if (pathname === '/transactions/sync' && items.get(publicToken)?.holdSync) {
+			await new Promise<void>((resolve) => heldSyncs.set(publicToken, resolve));
+		}
 		return handle(pathname, body);
 	}
 });

@@ -30,7 +30,7 @@ PocketBase answers 401 to any request carrying an unknown or expired `Authorizat
 
 Source of truth: `src/lib/pocketbase.schema.ts` (generated from live schema).
 
-Core collections: `users`, `apiKeys`, `accounts`, `transactions`, `assets`, `accountBalances`, `assetBalances`, `balanceTypes`, `transactionLabels`, `accountShares`, `assetShares`.
+Core collections: `users`, `apiKeys`, `accounts`, `transactions`, `assets`, `accountBalances`, `assetBalances`, `balanceTypes`, `transactionLabels`, `transactionRules`, `accountShares`, `assetShares`.
 
 - All collections are queryable by superadmins
 - Regular users are scoped via collection API rules (see the admin UI)
@@ -67,7 +67,7 @@ The public `/api/canutin/config` endpoint returns `setupReady`, `demoEnabled`, `
 
 ## Custom Go Hooks
 
-Location: `pocketbase/main.go` (split into `balance.go`, `shares.go`, `import.go`, `api_keys.go`).
+Location: `pocketbase/main.go` (split into `balance.go`, `shares.go`, `import.go`, `api_keys.go`, `transaction_rules.go`).
 
 Current hooks:
 
@@ -75,6 +75,7 @@ Current hooks:
 - **Shares** — ownership/permission extensions on accounts and assets
 - **API keys** — authentication, default-deny authorization, and `/api/canutin/keys`
 - **Bulk import** — `/api/canutin/import` and `/api/canutin/import/revert` (see [pb-import.md](../pb-import/SKILL.md))
+- **Transaction rules** — label transactions that import and bank sync create, or exclude them from totals. Deleting a label deletes the rules left without an action. The apply route runs an unsaved draft once on existing transactions, and skips the balance recalculation for those that only gain a label. It and the preview route share the rules' matcher in Go, because SQLite's `LIKE` only ignores case for ASCII
 - **Response compression** — gzips record lists of 1 KB or more for regular users and API keys. A compressed size can reveal a secret that shares the response with attacker-chosen text, so check what a route returns before adding it, and keep `apis.Gzip()` off the router as a whole: auth, file-token, Plaid, and superuser responses carry secrets, and realtime must stream unbuffered
 
 Pattern for new hooks:

@@ -46,7 +46,7 @@ Some things agents are good at with this:
 - Answering questions like "what did I spend on restaurants last quarter?"
 - Reverting an import it made that went wrong, since every bulk import is tracked and undoable.
 
-Importing, backfilling and reverting need a **Read and write** key. A key can't revert transactions synced from a linked bank, or an import that created an account you've since linked to a bank or an account or asset you've since shared. Do that yourself in **Settings → Imports**.
+Importing, backfilling and reverting need a **Read and write** key. A key can't revert transactions synced from a linked bank, or an import that created an account you've since linked to a bank or used in a transaction rule, or an account or asset you've since shared. Do that yourself in **Settings → Imports**.
 
 ## What a key can reach
 
@@ -54,9 +54,9 @@ A key sees the same financial data you do, including accounts and assets shared 
 
 For accounts and assets you share, a key sees that they are shared but not the other person's email address.
 
-A key can't delete an account that is linked to a bank, or was before you unlinked it, or an account or asset you've shared. Delete those yourself in Canutin.
+A key can't delete an account that is linked to a bank, or was before you unlinked it, an account or asset you've shared, or an account or label that one of your transaction rules uses. Delete those yourself in Canutin, or delete the rule first.
 
-No key can sign in to Canutin, change your email or password, manage API keys, share your accounts or assets, or manage your bank connections.
+No key can sign in to Canutin, change your email or password, manage API keys, share your accounts or assets, or manage your bank connections or transaction rules. Your active rules still label and exclude transactions imported with a key.
 
 ## Keep keys safe
 

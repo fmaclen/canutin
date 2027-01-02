@@ -359,7 +359,7 @@ test('transactions can be searched by description', async ({ page }) => {
 	await expect(page.getByText('Trader Joes Grocery')).toBeVisible();
 	await expect(page.getByText('Netflix Monthly')).toBeVisible();
 
-	const searchInput = page.getByPlaceholder('Search transactions');
+	const searchInput = page.getByPlaceholder('Search descriptions');
 	await searchInput.fill('Grocery');
 
 	await expect(page.getByText('Whole Foods Grocery Store')).toBeVisible();
@@ -432,7 +432,7 @@ test('transaction search persists in URL and combines with filters', async ({ pa
 	await signIn(page, user.email);
 	await goToPageViaSidebar(page, 'Transactions');
 
-	const searchInput = page.getByPlaceholder('Search transactions');
+	const searchInput = page.getByPlaceholder('Search descriptions');
 	await searchInput.fill('Salary');
 
 	await expect(page.url()).toContain('q=Salary');
@@ -1370,6 +1370,14 @@ test('transactions can be filtered by account', async ({ page }) => {
 	await expect(page.getByText('Online Shopping')).toBeVisible();
 	await expect(page.getByText('Paycheck Direct Deposit')).not.toBeVisible();
 	await expect(page.getByText('ATM Withdrawal')).not.toBeVisible();
+
+	const nameBox = await page
+		.getByLabel('Account', { exact: true })
+		.getByText('Rewards Credit Card')
+		.boundingBox();
+	const clearBox = await page.getByLabel('Clear account filter').boundingBox();
+	if (!nameBox || !clearBox) throw new Error('The account filter is not on screen');
+	expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(clearBox.x);
 
 	// Clear the filter using the X button
 	await page.getByLabel('Clear account filter').click();
