@@ -458,9 +458,7 @@
 			{/if}
 		</KeyValue>
 		<KeyValue
-			title={isInvestmentAccount
-				? m.trades_summary_count_label()
-				: m.transactions_summary_count_label()}
+			title={isInvestmentAccount ? m.trades_summary_count_label() : m.sidebar_transactions()}
 			value={isInvestmentAccount ? tradeTotal : transactionTotal}
 			variant="outline"
 			format="number"

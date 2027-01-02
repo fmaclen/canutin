@@ -345,3 +345,59 @@ test('recipient sees inverse shared account cashflow in per-month income and exp
 	await expect(page.getByRole('region', { name: 'Expenses per month' })).toContainText('$100');
 	await expect(page.getByRole('region', { name: 'Surplus per month' })).toContainText('$100');
 });
+
+test('cashflow chart grows with the window up to a limit and leaves the trailing cashflow in view', async ({
+	page
+}) => {
+	const user = await seedUser('clementina');
+	const account = await seedAccount({
+		name: 'Window Checking',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		owner: user.id,
+		balanceType: 'Checking'
+	});
+	await seedTransaction({
+		account: account.id,
+		owner: user.id,
+		date: isoFirstOfMonth(0),
+		description: 'Window income',
+		value: 1000
+	});
+
+	await page.goto('/');
+	await signIn(page, user.email);
+	await expect(page.getByRole('region', { name: 'Net worth' })).toBeVisible();
+	await page.evaluate(() => {
+		const frame = document.createElement('iframe');
+		frame.src = '/big-picture';
+		document.body.replaceChildren(frame);
+	});
+	const frame = page.frameLocator('iframe');
+	const column = frame.getByRole('link', { name: `${getExpectedPeriodLabel(0)}: $1,000` });
+	await expect(column).toBeVisible();
+	const heightAt = async (width: number, height: number) => {
+		await page.locator('iframe').evaluate(
+			(element, size) => {
+				element.style.cssText = `border: 0; width: ${size.width}px; height: ${size.height}px`;
+			},
+			{ width, height }
+		);
+		expect(await column.evaluate(() => [window.innerWidth, window.innerHeight])).toEqual([
+			width,
+			height
+		]);
+		return (await column.boundingBox())!.height;
+	};
+	const compact = await heightAt(1440, 700);
+	expect(await heightAt(390, 700)).toBe(compact);
+
+	expect(await heightAt(1440, 960)).toBeGreaterThan(compact * 1.5);
+	const trailing = frame.getByRole('region', { name: 'Surplus per month' });
+	expect(
+		await trailing.evaluate(
+			(element) => window.innerHeight - element.getBoundingClientRect().bottom
+		)
+	).toBeGreaterThanOrEqual(0);
+
+	expect(await heightAt(1440, 1600)).toBe(await heightAt(1440, 1200));
+});

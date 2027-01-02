@@ -10,6 +10,9 @@
 	import { getFormattingLocale } from '$lib/interface-preferences.svelte';
 	import { m } from '$lib/paraglide/messages';
 
+	// 552px is everything else on the page, so the chart grows only into space left over
+	const chartHeight = 'h-[30vh] max-h-[435px] min-h-[220px] lg:h-[max(30vh,calc(100vh-552px))]';
+
 	const cashflow = getCashflowContext();
 	const periods = $derived(cashflow.periods);
 
@@ -116,15 +119,28 @@
 	}
 </script>
 
+<!-- Label positioned outside the bar -->
+{#snippet label(surplus: number, index: number, position: string)}
+	<p
+		class="pointer-events-none absolute m-0 hidden w-full overflow-hidden px-1 text-center font-mono text-ellipsis sm:block {position} {shouldShowLabel(
+			index
+		)
+			? 'opacity-100'
+			: 'opacity-0'}"
+	>
+		{formatCurrency(surplus)}
+	</p>
+{/snippet}
+
 {#if chartData.length > 0}
-	<div class="full-bleed bg-background h-[30vh] min-h-[220px] overflow-hidden rounded shadow-md">
+	<div class="full-bleed bg-background {chartHeight} overflow-hidden rounded shadow-md">
 		<Tooltip.Provider>
 			<!-- Outer grid: one column per period -->
 			<div
 				class="grid h-full"
 				style="grid-template-columns: repeat({chartData.length}, minmax(0, 1fr));"
 			>
-				{#each chartData as period, i (period.id)}
+				{#each chartData as period, i (`${period.id}|${cashflow.arePeriodsConverted}`)}
 					{@const isHovered = hoveredIndex === i}
 					{@const isDecember = period.month.getMonth() === 11}
 					{@const isLastColumn = i === chartData.length - 1}
@@ -132,7 +148,9 @@
 					{@const isNegative = period.surplus < 0}
 					{@const barHeight = getBarHeight(period.surplus)}
 					{@const isCurrentPeriod = period.isCurrentPeriod}
-					{@const trend = isPositive ? 'positive' : isNegative ? 'negative' : null}
+					{@const barPattern = isCurrentPeriod
+						? 'background-image: url(/chart-current-background.svg);'
+						: ''}
 
 					<Tooltip.Root delayDuration={50}>
 						<Tooltip.Trigger>
@@ -152,59 +170,38 @@
 								>
 									<!-- Chart area: bars scale to fill the space above the fixed-height x-axis label -->
 									<div
-										class="box-border grid min-h-0 flex-1 py-7"
+										class="zones box-border grid min-h-0 flex-1 py-7"
 										style="grid-template-rows: {chartRatios.positiveRatio}fr 1px {chartRatios.negativeRatio}fr;"
 									>
-										<!-- Negative trend: placeholder, hr, then bar -->
-										{#if trend === 'negative'}
-											<div></div>
-											<hr class="bg-border m-0 h-px border-none" />
-										{/if}
-
-										<!-- The bar zone (positive or negative) -->
-										{#if trend === 'positive' || trend === 'negative'}
+										<div class="text-cash flex flex-col justify-end">
 											<div
-												class="flex flex-col {trend === 'positive' ? 'text-cash' : 'text-debt'}"
-												style="height: 100%;"
+												class="bar border-t-cash relative box-content {isPositive
+													? 'border-t-3'
+													: 'border-t-0'} {isCurrentPeriod
+													? ''
+													: isHovered
+														? 'bg-cash'
+														: 'bg-cash/10'}"
+												style="height: {isPositive ? barHeight : 0}%; {barPattern}"
 											>
-												<div
-													class="relative box-content transition-colors duration-200
-												{trend === 'positive' ? 'border-t-cash mt-auto border-t-3' : 'border-b-debt mb-auto border-b-3'}
-												{isCurrentPeriod
-														? ''
-														: isHovered
-															? trend === 'positive'
-																? 'bg-cash'
-																: 'bg-debt'
-															: trend === 'positive'
-																? 'bg-cash/10'
-																: 'bg-debt/10'}"
-													style="height: {barHeight}%; {isCurrentPeriod
-														? 'background-image: url(/chart-current-background.svg);'
-														: ''}"
-												>
-													<!-- Label positioned outside the bar -->
-													<p
-														class="pointer-events-none absolute m-0 hidden w-full overflow-hidden px-1 text-center font-mono text-ellipsis sm:block
-													{trend === 'positive' ? 'bottom-full pb-2' : 'top-full pt-2'}
-													{shouldShowLabel(i) ? 'opacity-100' : 'opacity-0'}"
-													>
-														{formatCurrency(period.surplus)}
-													</p>
-												</div>
+												{#if isPositive}{@render label(period.surplus, i, 'bottom-full pb-2')}{/if}
 											</div>
-										{:else}
-											<!-- No trend (zero): placeholder, hr, placeholder -->
-											<div></div>
-											<hr class="bg-border m-0 h-px border-none" />
-											<div></div>
-										{/if}
-
-										<!-- Positive trend: hr, then placeholder -->
-										{#if trend === 'positive'}
-											<hr class="bg-border m-0 h-px border-none" />
-											<div></div>
-										{/if}
+										</div>
+										<hr class="bg-border m-0 h-px border-none" />
+										<div class="text-debt flex flex-col">
+											<div
+												class="bar border-b-debt relative box-content {isNegative
+													? 'border-b-3'
+													: 'border-b-0'} {isCurrentPeriod
+													? ''
+													: isHovered
+														? 'bg-debt'
+														: 'bg-debt/10'}"
+												style="height: {isNegative ? barHeight : 0}%; {barPattern}"
+											>
+												{#if isNegative}{@render label(period.surplus, i, 'top-full pt-2')}{/if}
+											</div>
+										</div>
 									</div>
 
 									<!-- X-axis label -->
@@ -272,5 +269,28 @@
 		</Tooltip.Provider>
 	</div>
 {:else if cashflow.isLoading}
-	<Skeleton class="full-bleed h-[30vh] min-h-[220px]" showSpinner />
+	<Skeleton class="full-bleed {chartHeight}" showSpinner />
 {/if}
+
+<style>
+	.bar {
+		transition:
+			height 500ms ease-out,
+			border-width 500ms ease-out,
+			background-color 200ms;
+	}
+
+	.zones {
+		transition: grid-template-rows 500ms ease-out;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.bar {
+			transition: background-color 200ms;
+		}
+
+		.zones {
+			transition: none;
+		}
+	}
+</style>
