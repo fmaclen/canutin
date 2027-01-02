@@ -37,6 +37,7 @@ const REALTIME_COLLECTIONS = [
 	'securityBalances',
 	'securityTransactions',
 	'transactionLabels',
+	'transactionRules',
 	'transactions'
 ] as const satisfies Array<keyof CollectionResponses>;
 

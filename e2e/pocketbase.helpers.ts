@@ -79,6 +79,7 @@ export async function resetDatabase() {
 	// Required relation fields prevent a single transactional user truncate from cascading.
 	// Empty dependent collections first so every truncate either succeeds or fails the test run.
 	for (const collection of [
+		'transactionRules',
 		'transactions',
 		'transactionLabels',
 		'accountBalances',

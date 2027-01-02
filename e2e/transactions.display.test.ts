@@ -319,11 +319,8 @@ test('transactions page shows correct count and net balance in summary', async (
 
 	// Five rows render, while only included rows produce the $450.67 net amount.
 	const summaryRegion = page.getByRole('region', { name: 'Transactions summary' });
-	const transactionCount = summaryRegion.getByRole('region', {
-		name: 'Transactions',
-		exact: true
-	});
-	await expect(summaryRegion.getByText('Transactions')).toBeVisible();
+	const transactionCount = summaryRegion.getByRole('region', { name: 'Count', exact: true });
+	await expect(summaryRegion.getByText('Count')).toBeVisible();
 	await expect(transactionCount.getByText('5', { exact: true })).toBeVisible();
 	await expect(summaryRegion.getByText('Net amount')).toBeVisible();
 	await expect(summaryRegion.getByText('$450.67')).toBeVisible();

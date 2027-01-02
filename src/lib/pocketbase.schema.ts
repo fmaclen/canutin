@@ -30,6 +30,7 @@ export enum Collections {
 	SecurityBalances = "securityBalances",
 	SecurityTransactions = "securityTransactions",
 	TransactionLabels = "transactionLabels",
+	TransactionRules = "transactionRules",
 	Transactions = "transactions",
 	Users = "users",
 }
@@ -405,6 +406,18 @@ export type TransactionLabelsRecord = {
 	updated: IsoAutoDateString
 }
 
+export type TransactionRulesRecord = {
+	account?: RecordIdString
+	created: IsoAutoDateString
+	descriptionContains: string
+	excludeFromTotals?: boolean
+	id: string
+	label?: RecordIdString
+	owner: RecordIdString
+	paused?: boolean
+	updated: IsoAutoDateString
+}
+
 export type TransactionsRecord = {
 	account: RecordIdString
 	created: IsoAutoDateString
@@ -459,6 +472,7 @@ export type SecuritiesResponse<Texpand = unknown> = Required<SecuritiesRecord> &
 export type SecurityBalancesResponse<TcostBasis = unknown, Tprice = unknown, Tquantity = unknown, Tvalue = unknown, Texpand = unknown> = Required<SecurityBalancesRecord<TcostBasis, Tprice, Tquantity, Tvalue>> & BaseSystemFields<Texpand>
 export type SecurityTransactionsResponse<Tamount = unknown, Tfees = unknown, Tprice = unknown, Tquantity = unknown, Texpand = unknown> = Required<SecurityTransactionsRecord<Tamount, Tfees, Tprice, Tquantity>> & BaseSystemFields<Texpand>
 export type TransactionLabelsResponse<Texpand = unknown> = Required<TransactionLabelsRecord> & BaseSystemFields<Texpand>
+export type TransactionRulesResponse<Texpand = unknown> = Required<TransactionRulesRecord> & BaseSystemFields<Texpand>
 export type TransactionsResponse<Texpand = unknown> = Required<TransactionsRecord> & BaseSystemFields<Texpand>
 export type UsersResponse<Texpand = unknown> = Required<UsersRecord> & AuthSystemFields<Texpand>
 
@@ -489,6 +503,7 @@ export type CollectionRecords = {
 	securityBalances: SecurityBalancesRecord
 	securityTransactions: SecurityTransactionsRecord
 	transactionLabels: TransactionLabelsRecord
+	transactionRules: TransactionRulesRecord
 	transactions: TransactionsRecord
 	users: UsersRecord
 }
@@ -518,6 +533,7 @@ export type CollectionResponses = {
 	securityBalances: SecurityBalancesResponse
 	securityTransactions: SecurityTransactionsResponse
 	transactionLabels: TransactionLabelsResponse
+	transactionRules: TransactionRulesResponse
 	transactions: TransactionsResponse
 	users: UsersResponse
 }

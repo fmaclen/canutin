@@ -76,6 +76,9 @@ export type FakePlaidItem = {
 	// Plaid path (`/transactions/sync`, …) to the `error_code` this bank answers with instead of
 	// data, which is how a test provokes ITEM_LOGIN_REQUIRED and the other upstream failure branches.
 	errors?: Record<string, string>;
+	// Leaves `/transactions/sync` unanswered until the bank is declared again, so a test can change
+	// data while a sync is running.
+	holdSync?: boolean;
 };
 
 // Read at call time because the ports arrive from `.env`.

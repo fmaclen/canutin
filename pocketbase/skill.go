@@ -43,15 +43,16 @@ until it expires or its owner revokes it. Send it only in the header, never in a
   ` + "`write`" + ` keys can also create, update, delete, import, and revert.
 - A 401 means the key is unknown, expired, or revoked. A 403 means the key cannot make that request, so ask
   the user instead of retrying.
-- Keys work on every collection below except ` + "`users`" + ` and ` + "`plaidConnections`" + `. ` + "`accountShares`" + `,
+- Keys work on every collection below except ` + "`users`" + `, ` + "`plaidConnections`" + `, and ` + "`transactionRules`" + `. ` + "`accountShares`" + `,
   ` + "`assetShares`" + `, ` + "`importSessions`" + `, and the ` + "`latest*Balances`" + ` views are read-only.
 - Shares come without ` + "`recipientEmail`" + `, which a key cannot filter or sort by either. Use the
   ` + "`recipient`" + ` and ` + "`grantedBy`" + ` ids, ` + "`perspective`" + `, and ` + "`includeInNetWorth`" + ` to value shared records.
 - ` + "`expand`" + `, ` + "`filter`" + `, and ` + "`sort`" + ` cannot pass through ` + "`users`" + ` or ` + "`plaidConnections`" + ` records.
   ` + "`owner = '<id>'`" + ` works; ` + "`expand=owner`" + ` does not. ` + "`@request`" + ` and ` + "`@collection`" + ` are not available either.
 - An account's ` + "`connection`" + `, ` + "`externalId`" + `, and ` + "`externalMask`" + ` fields cannot be changed. An account
-  with any of them set, or a shared account or asset, cannot be deleted, nor can an import that created one
-  be reverted. The user has to do that while signed in.
+  with any of them set, a shared account or asset, or an account or label used by a transaction rule cannot
+  be deleted, nor can an import that created such an account or asset be reverted. The user has to do that
+  while signed in.
 - Outside the collections, keys work on ` + "`/api/health`" + `, ` + "`/api/canutin/config`" + `, ` + "`/api/canutin/skill`" + `,
   ` + "`/api/canutin/whoami`" + `, import, import revert, and ` + "`securities/with-initial-transaction`" + `. Everything
   else needs a session: sign-in, managing keys and shares, Plaid, file tokens, batch, and realtime.
@@ -175,14 +176,27 @@ const skillCustomEndpointsSection = "## Custom endpoints\n\n" +
 	"atomic. Limits: 64 MiB body, 200k total records, 100k per collection. Returns " +
 	"`{ sessionId, status, recordsFailed, … }` with per-collection `{ created, existing, skipped }` " +
 	"counts; `status` is `completed`, `completed_with_errors`, `failed`, or `rolled_back`.\n" +
+	"- `POST /api/canutin/transaction-rules/preview` — requires a `users` session. Body is " +
+	"`{ descriptionContains, account, label, excludeFromTotals }`, an unsaved rule where an empty `account` means " +
+	"every owned account and the last two are optional. Returns `{ total, changes, labelAdditions, exclusions, fingerprint, transactions }`: " +
+	"how many of the user's existing transactions match, how many of them the actions would change, how many of those " +
+	"would newly get the label and how many would be newly excluded (one transaction can count in both), a value identifying those exact changes and the account, date, and amount of each, and up to 5 matches as `transactions` records " +
+	"with `account` and `labels` expanded, favoring different descriptions. Changes nothing. Blank text returns 400 " +
+	"and a missing or foreign account or label returns 404.\n" +
+	"- `POST /api/canutin/transaction-rules/apply` — requires a `users` session. Takes the preview body plus its " +
+	"`fingerprint` and applies the label, the exclusion, or both to every matching transaction of any date, manual " +
+	"entries included. It only adds: existing labels and exclusions stay, and transactions that would not change are " +
+	"left untouched. All changes are saved together or not at all, there is no undo, and no rule is created, changed, " +
+	"or activated. Returns `{ updated }`, or 409 without changing anything when those changes, accounts, dates, or " +
+	"amounts are no longer the previewed ones, so preview again. Neither action returns 400.\n" +
 	"- `POST /api/canutin/import/revert` — requires a `users` session or a `write` API key. Body is " +
 	"`{ sessionId }`. Returns `{ sessionId, deleted }`. Revert deletes import-session-tagged " +
-	"financial rows, but does not remove import-created `currencies` rows or their manual " +
+	"financial rows and then the owner's labels that no transaction or transaction rule uses, but does not remove import-created `currencies` rows or their manual " +
 	"`exchangeRates` quotes because those rows do not carry an `importSession` tag. Reverting a " +
 	"Plaid sync session also clears its connection cursor and last sync time so the next sync refetches history. " +
 	"A write key cannot revert a Plaid sync while its connection exists. After unlinking, ordinary import " +
 	"rules apply to past syncs. A key cannot revert an import that created an account with a current or past " +
-	"bank link or an account or asset that is now shared. These requests return 403 and leave all records unchanged.\n" +
+	"bank link, an account or asset that is now shared, or an account that a transaction rule uses. These requests return 403 and leave all records unchanged.\n" +
 	"- `POST /api/canutin/plaid/connections/{id}/sync` — requires a `users` session and an owned Plaid " +
 	"connection. Synchronizes posted cash transactions from the connection's saved cursor, stores Plaid's original " +
 	"transaction description when available, and translates Plaid personal finance primary categories into sentence-case " +
@@ -258,6 +272,15 @@ Backend hooks enforce invariants that are not visible in the access rules:
   off to preserve an imported snapshot. When an auto-calculated account is first linked to Plaid, the
   engine materializes its running non-excluded transaction balance at each transaction date while
   forcing auto-calculation off, preserving the account's cash history while Plaid snapshots become authoritative.
+- Every active ` + "`transactionRules`" + ` record whose ` + "`descriptionContains`" + ` text appears in the description changes
+  new transactions created by import or bank sync. It adds its ` + "`label`" + `, next to any labels they arrive with, and
+  excludes them from totals when ` + "`excludeFromTotals`" + ` is true. When several rules match, all of them apply, and none
+  undoes an exclusion. Matching ignores case and repeated spaces and is otherwise literal. An empty ` + "`account`" + `
+  covers every owned account. Rules never touch duplicates, later bank modifications, manual entries, or existing
+  transactions, whether the rule is created, edited, paused, or deleted; only a separate
+  ` + "`transaction-rules/apply`" + ` request changes those. A rule needs a label, the exclusion, or
+  both; otherwise it is rejected with ` + "`transaction_rule_action_required`" + ` on ` + "`label`" + `. Its account and label must belong to
+  its owner. Deleting the account deletes the rule. Deleting the label deletes the rule unless it also excludes.
 - Share records (` + "`accountShares`" + `, ` + "`assetShares`" + `) can only be updated by the recipient,
   and only the ` + "`includeInNetWorth`" + ` field may change. The sharer must revoke and recreate
   a share to change anything else.

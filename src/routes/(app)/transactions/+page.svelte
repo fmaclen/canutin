@@ -7,6 +7,7 @@
 	import Page from '$lib/components/page.svelte';
 	import SectionTitle from '$lib/components/section-title.svelte';
 	import Section from '$lib/components/section.svelte';
+	import SubNav from '$lib/components/sub-nav.svelte';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Skeleton } from '$lib/components/ui/skeleton/index';
 	import { m } from '$lib/paraglide/messages';
@@ -45,12 +46,22 @@
 	});
 </script>
 
-<Page pageTitle={m.sidebar_transactions()}>
-	{#snippet actions()}
-		<Link href={resolve('/transactions/add')} class="text-sm">{m.transactions_add_link()}</Link>
-	{/snippet}
+{#snippet actions()}
+	<Link href={resolve('/transactions/add')} class="text-sm">{m.transactions_add_link()}</Link>
+{/snippet}
+
+{#snippet subNav()}
+	<SubNav
+		items={[
+			{ label: m.nav_overview(), href: resolve('/transactions'), active: true },
+			{ label: m.transactions_rules_title(), href: resolve('/transactions/rules'), active: false }
+		]}
+	/>
+{/snippet}
+
+<Page pageTitle={m.sidebar_transactions()} {actions} {subNav}>
 	<Section>
-		<SectionTitle title={m.transactions_section_title()} />
+		<SectionTitle title={m.transactions_overview_section_title()} />
 		<div class="flex flex-col space-y-2">
 			<TransactionFilters />
 			{#key txContext.totalsKey}

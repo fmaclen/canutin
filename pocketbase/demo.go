@@ -23,6 +23,7 @@ var demoWipeCollections = []string{
 	"securityTransactions",
 	"securityBalances",
 	"securities",
+	"transactionRules",
 	"transactions",
 	"accountBalances",
 	"assetBalances",
