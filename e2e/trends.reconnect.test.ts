@@ -42,8 +42,8 @@ test('trends recovers a balance missed while disconnected', async ({ page }) => 
 			return (
 				response.request().method() === 'GET' &&
 				url.pathname.endsWith('/api/collections/accountBalances/records') &&
-				url.searchParams.get('fields') === 'id,account,value,asOf,created' &&
-				(await response.text()).includes(missedBalance.id)
+				url.searchParams.get('fields') === 'account,value,asOf,created' &&
+				(await response.text()).includes(missedBalance.created)
 			);
 		}),
 		page.context().setOffline(false)

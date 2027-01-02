@@ -2,18 +2,13 @@
 	import { UTCDate } from '@date-fns/utc';
 	import { startOfDay } from 'date-fns';
 	import { untrack } from 'svelte';
-	import { SvelteMap } from 'svelte/reactivity';
 
 	import { getAccountsContext } from '$lib/accounts.svelte';
 	import { getAssetsContext } from '$lib/assets.svelte';
 	import { type TrendSecurityBalance } from '$lib/balance-series';
 	import { formatCurrency } from '$lib/components/currency';
 	import Page from '$lib/components/page.svelte';
-	import {
-		computeBoundedHistoryStart,
-		slicePeriodRows,
-		type PeriodKey
-	} from '$lib/components/period-tabs.svelte';
+	import { slicePeriodRows, type PeriodKey } from '$lib/components/period-tabs.svelte';
 	import SectionTitle from '$lib/components/section-title.svelte';
 	import Section from '$lib/components/section.svelte';
 	import TimeSeriesChart from '$lib/components/time-series-chart.svelte';
@@ -55,9 +50,6 @@
 	let memberSeries: TrendMemberSeries = $state.raw({ members: [], rows: [] });
 	let rawAccounts: AccountsResponse[] = $state.raw([]);
 	let rawAssets: AssetsResponse[] = $state.raw([]);
-	let rawAccountBalances: AccountBalancesResponse[] = $state.raw([]);
-	let rawSecurityBalances: TrendSecurityBalance[] = $state.raw([]);
-	let rawAssetBalances: AssetBalancesResponse[] = $state.raw([]);
 	let rawFullHistoryAccountBalances: AccountBalancesResponse[] = $state.raw([]);
 	let rawFullHistorySecurityBalances: TrendSecurityBalance[] = $state.raw([]);
 	let rawFullHistoryAssetBalances: AssetBalancesResponse[] = $state.raw([]);
@@ -105,16 +97,6 @@
 			rawAccounts,
 			rawAssets,
 			securitiesCtx?.securities ?? [],
-			rawAccountBalances,
-			rawSecurityBalances,
-			rawAssetBalances
-		)
-	);
-	const fullHistoryPrepared = $derived.by(() =>
-		buildPreparedMaps(
-			rawAccounts,
-			rawAssets,
-			securitiesCtx?.securities ?? [],
 			rawFullHistoryAccountBalances,
 			rawFullHistorySecurityBalances,
 			rawFullHistoryAssetBalances
@@ -125,43 +107,10 @@
 		return value !== null && value !== undefined;
 	}
 
-	function quoteFilterValue(value: string) {
-		return value.replaceAll("'", "\\'");
-	}
-
-	function filterByIds(field: string, ids: string[]) {
-		return ids.map((id) => `${field}='${quoteFilterValue(id)}'`).join(' || ');
-	}
-
-	function historyFilter(idsFilter: string, start: Date) {
-		if (!idsFilter) return '';
-		return `(${idsFilter}) && asOf>='${start.toISOString()}'`;
-	}
-
-	function compareBalances<T extends { asOf: string; created: string; id: string }>(a: T, b: T) {
-		if (a.asOf !== b.asOf) return a.asOf.localeCompare(b.asOf);
-		if (a.created !== b.created) return a.created.localeCompare(b.created);
-		return a.id.localeCompare(b.id);
-	}
-
-	function trimBalances<T extends { asOf: string; created: string; id: string }>(
-		records: T[],
-		start: Date | null,
-		carryKey: (record: T) => string
-	) {
-		if (!start) return records.toSorted(compareBalances);
-		const previousByKey = new SvelteMap<string, T>();
-		const inRange: T[] = [];
-		for (const record of records) {
-			if (new Date(record.asOf) >= start) {
-				inRange.push(record);
-				continue;
-			}
-			const key = carryKey(record);
-			const previous = previousByKey.get(key);
-			if (!previous || compareBalances(previous, record) < 0) previousByKey.set(key, record);
-		}
-		return [...previousByKey.values(), ...inRange].toSorted(compareBalances);
+	function compareBalances<T extends { asOf: string; created: string }>(a: T, b: T) {
+		if (a.asOf !== b.asOf) return a.asOf < b.asOf ? -1 : 1;
+		if (a.created !== b.created) return a.created < b.created ? -1 : 1;
+		return 0;
 	}
 
 	function projectAccountBalance(balance: AccountBalancesResponse) {
@@ -183,11 +132,7 @@
 		if (!account) return null;
 		const value = toNumber(balance.value);
 		return {
-			id: balance.id,
-			account: balance.account,
-			security: balance.security,
-			created: balance.created,
-			asOf: balance.asOf,
+			...balance,
 			value:
 				account.closed && new Date(balance.asOf) >= new Date(account.closed)
 					? 0
@@ -211,198 +156,66 @@
 		};
 	}
 
-	async function listAccountBalances(filter: string) {
-		if (!filter) return [];
-		return pb.authedClient.collection('accountBalances').getFullList<AccountBalancesResponse>({
-			sort: 'asOf,created,id',
-			filter,
-			fields: 'id,account,value,asOf,created',
-			requestKey: null
-		});
-	}
-
-	async function listSecurityBalances(filter: string) {
-		if (!filter) return [];
-		return pb.authedClient
-			.collection('securityBalances')
-			.getFullList<SecurityBalancesResponse<number, number, number, number>>({
-				sort: 'asOf,created,id',
-				filter,
-				fields: 'id,account,security,value,quantity,asOf,created',
-				requestKey: null
-			});
-	}
-
-	async function listAssetBalances(filter: string) {
-		if (!filter) return [];
-		return pb.authedClient.collection('assetBalances').getFullList<AssetBalancesResponse>({
-			sort: 'asOf,created,id',
-			filter,
-			fields: 'id,asset,marketValue,asOf,created',
-			requestKey: null
-		});
-	}
-
 	const sync = new StaleSync(pb, 'trends', 'refresh_balances', (token) => refresh(token));
 	let disposed = false;
 	let lastIncludedSignature = '';
 
 	async function refresh(token: number) {
-		const start = computeBoundedHistoryStart('5y');
-		if (!start) return;
 		// Claim the signature this refresh reads before issuing it, so the signature effect treats the
 		// set as already covered instead of scheduling a duplicate refresh on top of the bootstrap one.
 		// A refresh that fails does not have to give the claim back: the sync keeps the page stale and
 		// its retry re-reads `includedSignature`, so recovery never depends on this value.
 		lastIncludedSignature = includedSignature;
-		const accountIds = Array.from(includedAccounts.keys());
-		const assetIds = Array.from(includedAssets.keys());
-		const accountFilter = filterByIds('account', accountIds);
-		const assetFilter = filterByIds('asset', assetIds);
-		const accountHistoryFilter = historyFilter(accountFilter, start);
-		const assetHistoryFilter = historyFilter(assetFilter, start);
-		const [
-			accountBalancesRange,
-			securityBalancesRangeRaw,
-			assetBalancesRange,
-			accountBalancesFullHistory,
-			securityBalancesFullHistoryRaw,
-			assetBalancesFullHistory
-		] = await Promise.all([
-			listAccountBalances(accountHistoryFilter),
-			listSecurityBalances(accountHistoryFilter),
-			listAssetBalances(assetHistoryFilter),
-			listAccountBalances(accountFilter),
-			listSecurityBalances(accountFilter),
-			listAssetBalances(assetFilter)
+		// The filters name only what is excluded, and the sort is by id, so the server reads each page
+		// straight off the id index. Naming every account or sorting by date makes it gather and sort
+		// the whole history again for each page. Balances that tie on date keep this id order below.
+		const accountFilter = (accountsCtx?.accounts ?? [])
+			.filter((account) => account.participantExcluded)
+			.map((account) => `account!='${account.id}'`)
+			.join(' && ');
+		const assetFilter = (assetsCtx?.assets ?? [])
+			.filter((asset) => asset.participantExcluded)
+			.map((asset) => `asset!='${asset.id}'`)
+			.join(' && ');
+		const [accountBalances, securityBalances, assetBalances] = await Promise.all([
+			pb.authedClient.collection('accountBalances').getFullList<AccountBalancesResponse>({
+				sort: 'id',
+				filter: accountFilter,
+				fields: 'account,value,asOf,created',
+				requestKey: null
+			}),
+			pb.authedClient
+				.collection('securityBalances')
+				.getFullList<SecurityBalancesResponse<number, number, number, number>>({
+					sort: 'id',
+					filter: accountFilter,
+					fields: 'account,security,value,quantity,asOf,created',
+					requestKey: null
+				}),
+			pb.authedClient.collection('assetBalances').getFullList<AssetBalancesResponse>({
+				sort: 'id',
+				filter: assetFilter,
+				fields: 'asset,marketValue,asOf,created',
+				requestKey: null
+			})
 		]);
-
-		const securityBalancesRange = securityBalancesRangeRaw
-			.map(projectSecurityBalance)
-			.filter(isDefined);
-		const securityBalancesFullHistory = securityBalancesFullHistoryRaw
-			.map(projectSecurityBalance)
-			.filter(isDefined);
-		const [accountBalancesPrevious, securityBalancesPrevious, assetBalancesPrevious] =
-			await Promise.all([
-				Promise.all(
-					accountIds.map(async (accountId) => {
-						const result = await pb.authedClient
-							.collection('accountBalances')
-							.getList<AccountBalancesResponse>(1, 1, {
-								filter: `account='${quoteFilterValue(accountId)}' && asOf<'${start.toISOString()}'`,
-								sort: '-asOf,-created,-id',
-								fields: 'id,account,value,asOf,created',
-								requestKey: null
-							});
-						return result.items[0] ?? null;
-					})
-				),
-				(async () => {
-					if (!accountFilter) return [];
-					const balances = await pb.authedClient
-						.collection('securityBalances')
-						.getFullList<SecurityBalancesResponse<number, number, number, number>>({
-							filter: `(${accountFilter}) && asOf<'${start.toISOString()}'`,
-							sort: 'account,security,asOf,created,id',
-							fields: 'id,account,security,value,quantity,asOf,created',
-							requestKey: null
-						});
-
-					const latestByKey = new SvelteMap<
-						string,
-						{
-							balance: SecurityBalancesResponse<number, number, number, number>;
-							lastKnownValue: number | null;
-							soldOut: boolean;
-						}
-					>();
-					for (const balance of balances) {
-						const key = `${balance.account}:${balance.security}`;
-						const existing = latestByKey.get(key) ?? {
-							balance,
-							lastKnownValue: null,
-							soldOut: false
-						};
-						if (toNumber(balance.quantity) === 0) {
-							existing.lastKnownValue = 0;
-							existing.soldOut = true;
-						} else {
-							const value = toNumber(balance.value);
-							if (value !== null) {
-								existing.lastKnownValue = value;
-								existing.soldOut = false;
-							}
-						}
-						existing.balance = balance;
-						latestByKey.set(key, existing);
-					}
-					return Array.from(latestByKey.values()).map(({ balance, lastKnownValue, soldOut }) => ({
-						...balance,
-						value: soldOut ? balance.value : lastKnownValue
-					}));
-				})(),
-				Promise.all(
-					assetIds.map(async (assetId) => {
-						const result = await pb.authedClient
-							.collection('assetBalances')
-							.getList<AssetBalancesResponse>(1, 1, {
-								filter: `asset='${quoteFilterValue(assetId)}' && asOf<'${start.toISOString()}'`,
-								sort: '-asOf,-created,-id',
-								fields: 'id,asset,marketValue,asOf,created',
-								requestKey: null
-							});
-						return result.items[0] ?? null;
-					})
-				)
-			]);
 
 		if (disposed || !sync.isCurrent(token)) return;
 
-		const accountBalances = trimBalances(
-			[...accountBalancesPrevious, ...accountBalancesRange]
-				.map((balance) => (balance ? projectAccountBalance(balance) : null))
-				.filter(isDefined),
-			start,
-			(balance) => balance.account
-		);
-		const securityBalances = trimBalances(
-			[
-				...securityBalancesPrevious
-					.map((balance) => (balance ? projectSecurityBalance(balance) : null))
-					.filter(isDefined),
-				...securityBalancesRange
-			],
-			start,
-			(balance) => `${balance.account}:${balance.security}`
-		);
-		const assetBalances = trimBalances(
-			[...assetBalancesPrevious, ...assetBalancesRange]
-				.map((balance) => (balance ? projectAssetBalance(balance) : null))
-				.filter(isDefined),
-			start,
-			(balance) => balance.asset
-		);
 		rawAccounts = Array.from(includedAccounts.values());
 		rawAssets = Array.from(includedAssets.values());
-		rawAccountBalances = accountBalances;
-		rawSecurityBalances = securityBalances;
-		rawAssetBalances = assetBalances;
-		rawFullHistoryAccountBalances = trimBalances(
-			accountBalancesFullHistory.map(projectAccountBalance).filter(isDefined),
-			null,
-			(balance) => balance.account
-		);
-		rawFullHistorySecurityBalances = trimBalances(
-			securityBalancesFullHistory,
-			null,
-			(balance) => `${balance.account}:${balance.security}`
-		);
-		rawFullHistoryAssetBalances = trimBalances(
-			assetBalancesFullHistory.map(projectAssetBalance).filter(isDefined),
-			null,
-			(balance) => balance.asset
-		);
+		rawFullHistoryAccountBalances = accountBalances
+			.map(projectAccountBalance)
+			.filter(isDefined)
+			.sort(compareBalances);
+		rawFullHistorySecurityBalances = securityBalances
+			.map(projectSecurityBalance)
+			.filter(isDefined)
+			.sort(compareBalances);
+		rawFullHistoryAssetBalances = assetBalances
+			.map(projectAssetBalance)
+			.filter(isDefined)
+			.sort(compareBalances);
 		// Only a committed refresh clears the loading state: a failed bootstrap must not render empty
 		// charts as if they were the answer while the sync is still retrying.
 		bootstrapped = true;
@@ -503,14 +316,7 @@
 
 <Page pageTitle={m.trends_page_title()}>
 	<Section>
-		<ChartNetWorth
-			{maxStart}
-			bind:memberSeries
-			{isLoading}
-			prepared={fullHistoryPrepared}
-			{rawAccounts}
-			{rawAssets}
-		/>
+		<ChartNetWorth {maxStart} bind:memberSeries {isLoading} {prepared} {rawAccounts} {rawAssets} />
 	</Section>
 
 	<Section>
@@ -518,7 +324,6 @@
 		<Performance
 			{isLoading}
 			{prepared}
-			{fullHistoryPrepared}
 			{rawAccounts}
 			{rawAssets}
 			{rawFullHistoryAccountBalances}
