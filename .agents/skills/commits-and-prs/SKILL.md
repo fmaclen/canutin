@@ -7,19 +7,7 @@ description: 'How to commit, push, and open PRs in this repo'
 
 Use the `gh` CLI for all GitHub operations. The repo is private and the client is authenticated.
 
-## Hard gate: approval is required before each git-history command
-
-Before running `git add`, `git commit`, `git push`, `git reset`, `git revert`, `git rebase`, branch deletion, force-push, or any command that writes or rewrites git history, do this in order:
-
-1. Find the user instruction that authorizes this exact command on this exact change set. It must come from the user, not from your own inference. Phrases like "do all the work", "looks good", or "make the changes" are not commit/push approval - they are scope approval.
-2. Quote that instruction back in your reply before running the command, so the user can see what you are treating as approval.
-3. If you cannot find an instruction that authorizes this exact action, stop and ask. Do not run the command.
-
-Finishing the work, a passing test run, a green CI run, or a prior approval for an earlier change set is never approval for the next one.
-
-Commit approval is scoped to one coherent change set. Push approval is separate from commit approval. Destructive operations require their own explicit ask, with the target named - if the target is ambiguous or could remove work the user may expect to keep, stop and ask one clarifying question stating what would be removed and what would remain.
-
-After committing, tell the user the commit SHA, the scope it covered, whether anything remains uncommitted, and that future changes still need separate approval.
+For destructive operations, get explicit approval naming the target.
 
 ## Type prefix decides whether the change deploys
 
@@ -53,7 +41,7 @@ Same `type: description` format as commits. Before writing, run `gh pr list --st
 - No section headings - no `## Summary`, no `## Verification`, no `## Testing`.
 - No file-by-file change lists, flow diagrams, or test commands. Detailed reasoning belongs in inline PR comments on specific files, not in the description.
 - If the PR was initiated from an issue, the last line of the body must be `Closes #<issue>` (or `Refs #<issue>` for partial work). Not in the title. Not at the top. Plain line, not a bullet.
-- If there is no linked issue, ask the user before opening the PR. If the user confirms there is none, write `No linked issue (confirmed by user)` on the final line instead.
+- If there is no linked issue, end with `No linked issue`.
 
 After creating the PR, verify the body with `gh pr view --json body` and fix with `gh pr edit` if anything is off.
 
