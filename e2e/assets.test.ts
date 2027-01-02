@@ -638,8 +638,18 @@ test('asset overview shows balance history once it has at least two balances', a
 
 	const summary = page.getByRole('region', { name: 'Summary' });
 	await expect(summary).toBeVisible();
+	await expect(summary.getByRole('region')).toContainText([
+		'Market value',
+		'Book value',
+		'Last updated',
+		'Balance group'
+	]);
 	await expect(summary.getByRole('region', { name: 'Market value' })).toContainText('$5,000.00');
 	await expect(summary.getByRole('region', { name: 'Book value' })).toContainText('$0.00');
+	await expect(summary.getByRole('region', { name: 'Last updated' })).toContainText('2025-01-01');
+	await expect(summary.getByRole('region', { name: 'Balance group' })).toContainText(
+		'Other assets'
+	);
 
 	await seedAssetBalance({
 		asset: asset.id,
@@ -650,4 +660,5 @@ test('asset overview shows balance history once it has at least two balances', a
 	await expect(page.getByText('No balance history yet')).not.toBeVisible();
 	await expect(page.getByRole('img', { name: 'Balance' })).toBeVisible();
 	await expect(summary.getByRole('region', { name: 'Market value' })).toContainText('$5,500.00');
+	await expect(summary.getByRole('region', { name: 'Last updated' })).toContainText('2025-02-01');
 });

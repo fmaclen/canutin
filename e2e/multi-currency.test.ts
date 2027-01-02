@@ -107,6 +107,11 @@ test('foreign-currency records render in the display currency with FX indicators
 	await expect(netBalance).toContainText('$3,010.03');
 	await expect(netBalance.getByLabel('Includes converted amounts')).toHaveCount(0);
 
+	await accountRow.getByRole('link', { name: 'Cuenta Corriente' }).click();
+	const currentBalance = page.getByRole('region', { name: 'Current balance' });
+	await expect(currentBalance).toContainText('$3,010.03');
+	await expect(currentBalance.getByLabel('Converted from $ 4.500.000,00 ARS')).toBeVisible();
+
 	await goToPageViaSidebar(page, 'Big picture');
 
 	const netWorth = page.getByRole('region', { name: 'Net worth' });
@@ -222,6 +227,11 @@ test('unconvertible balances render native amounts and mark partial totals', asy
 	await expect(netBalance).toContainText('~ $200.00');
 	await expect(netBalance.getByLabel(partialTotalTooltip)).toBeVisible();
 	await expect(netBalance).not.toContainText('$1,495,200.00');
+
+	await row.getByRole('link', { name: 'Unquoted pesos' }).click();
+	const currentBalance = page.getByRole('region', { name: 'Current balance' });
+	await expect(currentBalance.getByText(/\$\s1\.495\.000,00/)).toBeVisible();
+	await expect(currentBalance.getByLabel(noRateTooltip)).toBeVisible();
 
 	await goToPageViaSidebar(page, 'Big picture');
 	const netWorth = page.getByRole('region', { name: 'Net worth' });
