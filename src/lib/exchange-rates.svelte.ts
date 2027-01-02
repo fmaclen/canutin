@@ -1,5 +1,4 @@
 import { getContext, setContext } from 'svelte';
-import { SvelteMap } from 'svelte/reactivity';
 
 import { getAuthContext } from './auth.svelte';
 import type { setCurrenciesContext } from './currencies.svelte';
@@ -19,11 +18,14 @@ export type CurrencyConversion = {
 type RatePoint = { time: number; rate: number };
 
 class ExchangeRatesContext {
-	private _records: ExchangeRatesResponse[] = $state([]);
+	// Raw state: the full history is thousands of rows, always replaced whole and never mutated.
+	private _records: ExchangeRatesResponse[] = $state.raw([]);
+	// True while the store holds only the newest rates and older ones are still on their way.
+	private _isPartial = $state(false);
 	isLoading = $state(true);
 	private _isLoaded = $state(false);
 	private _visibleRecords: ExchangeRatesResponse[] = $derived.by(() => {
-		const byCurrencyDate = new SvelteMap<string, ExchangeRatesResponse>();
+		const byCurrencyDate: Record<string, ExchangeRatesResponse> = {};
 		for (const row of this._records) {
 			const registryRow = this._currencies.getCurrency(row.currency);
 			if (!registryRow) continue;
@@ -34,12 +36,12 @@ class ExchangeRatesContext {
 			if (!registryRow.autoUpdate && !isOwnManual) continue;
 
 			const key = `${row.currency}\u0000${row.date}`;
-			const existing = byCurrencyDate.get(key);
+			const existing = byCurrencyDate[key];
 			if (!existing || (existing.owner !== this._activeUserId && isOwnManual)) {
-				byCurrencyDate.set(key, row);
+				byCurrencyDate[key] = row;
 			}
 		}
-		return [...byCurrencyDate.values()];
+		return Object.values(byCurrencyDate);
 	});
 
 	private _byCurrency: Record<string, RatePoint[]> = $derived.by(() => {
@@ -79,8 +81,8 @@ class ExchangeRatesContext {
 			this.unsubscribeRealtime();
 			this.sync.cancel();
 			this._activeUserId = userId;
+			this._records = [];
 			if (!userId) {
-				this._records = [];
 				this._isLoaded = false;
 				this.isLoading = false;
 				return;
@@ -98,12 +100,27 @@ class ExchangeRatesContext {
 	private async refreshAll(token: number) {
 		const userId = this._activeUserId;
 		try {
-			const list = await this._pb.authedClient
-				.collection('exchangeRates')
-				.getFullList<ExchangeRatesResponse>({ requestKey: null });
+			const rates = this._pb.authedClient.collection('exchangeRates');
+			const options = { fields: 'id,currency,date,owner,rate,source', requestKey: null };
+			// The latest balances usually need only recent rates, so a first load commits the newest
+			// ones ahead of the full history. A manual rate sorts before the fetched one it overrides,
+			// so the cut can never separate them in the fetched rate's favor.
+			if (!this._isLoaded) {
+				const newest = await rates.getList<ExchangeRatesResponse>(1, 1000, {
+					...options,
+					sort: '-date,-owner'
+				});
+				if (userId !== this._activeUserId || !this.sync.isCurrent(token)) return;
+
+				this._records = newest.items;
+				this._isPartial = newest.totalPages > 1;
+			}
+
+			const list = await rates.getFullList<ExchangeRatesResponse>(options);
 			if (userId !== this._activeUserId || !this.sync.isCurrent(token)) return;
 
 			this._records = list;
+			this._isPartial = false;
 			this._isLoaded = true;
 		} finally {
 			// A failed first load still ends isLoading, so totals show unconverted amounts instead of
@@ -147,6 +164,9 @@ class ExchangeRatesContext {
 		if (!points || points.length === 0) return null;
 
 		const time = new Date(date).getTime();
+		// A closer rate may still be loading for dates before the oldest one held.
+		if (this._isPartial && time < points[0].time) return null;
+
 		let low = 0;
 		let high = points.length - 1;
 		while (low < high) {

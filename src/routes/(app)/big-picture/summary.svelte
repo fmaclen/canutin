@@ -17,13 +17,15 @@
 	const exchangeRatesContext = getExchangeRatesContext();
 
 	// Every total sums values from all of these stores, so showing one before they have all loaded
-	// would flash a partial amount that climbs as the rest arrive.
+	// would flash a partial amount that climbs as the rest arrive. Rates load newest first, so they
+	// only hold the totals back while a balance still lacks one.
 	const isLoading = $derived(
 		accountsContext.isLoading ||
 			assetsContext.isLoading ||
 			securitiesContext.isLoading ||
 			currenciesContext.isLoading ||
-			exchangeRatesContext.isLoading
+			(exchangeRatesContext.isLoading &&
+				[...accountsContext.accounts, ...assetsContext.assets].some((item) => item.isUnconverted))
 	);
 
 	type BalanceGroup = 'CASH' | 'DEBT' | 'INVESTMENT' | 'OTHER';

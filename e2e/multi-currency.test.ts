@@ -233,3 +233,80 @@ test('unconvertible balances render native amounts and mark partial totals', asy
 	await expect(cash).toContainText('~ $200');
 	await expect(cash.getByLabel(partialTotalTooltip)).toBeVisible();
 });
+
+test('totals convert at the newest rates first and wait for older ones when a balance needs them', async ({
+	page
+}) => {
+	const user = await seedUser('ximena');
+	await seedCurrency({ owner: user.id, code: 'ARS', name: 'Argentine peso', autoUpdate: false });
+	for (const [daysAgo, rate] of [
+		[50, 2000],
+		[25, 1400],
+		[0, 1000]
+	]) {
+		await seedExchangeRate({
+			owner: user.id,
+			currency: 'ARS',
+			date: utcMidnightDaysAgo(daysAgo),
+			rate
+		});
+	}
+	const checking = await seedAccount({
+		name: 'Caja de Ahorro',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		owner: user.id,
+		balanceType: 'Checking',
+		currency: 'ARS'
+	});
+	await seedAccountBalance({
+		account: checking.id,
+		owner: user.id,
+		asOf: utcMidnightDaysAgo(0),
+		value: 700_000
+	});
+
+	// Serve one rate per page and hold everything after the first response, so the store knows only
+	// today's rate until the full history is released.
+	let releaseHistory!: () => void;
+	const historyReleased = new Promise<void>((resolve) => {
+		releaseHistory = resolve;
+	});
+	let isFirstRequest = true;
+	await page.route('**/api/collections/exchangeRates/records**', async (route) => {
+		const url = new URL(route.request().url());
+		url.searchParams.set('perPage', '1');
+		const isHeld = !isFirstRequest;
+		isFirstRequest = false;
+		if (isHeld) await historyReleased;
+		await route.continue({ url: url.toString() });
+	});
+
+	await page.goto('/');
+	await signIn(page, user.email);
+	const netWorth = page.getByRole('region', { name: 'Net worth' });
+	await expect(netWorth).toContainText('$700');
+	await expect(netWorth).not.toContainText('~');
+
+	// This balance converts at the oldest rate, which has not arrived. Today's rate would value it
+	// at $200, so the total has to go back to its placeholder instead of showing $900.
+	const savings = await seedAccount({
+		name: 'Plazo Fijo',
+		balanceGroup: AccountsBalanceGroupOptions.CASH,
+		owner: user.id,
+		balanceType: 'Savings',
+		currency: 'ARS'
+	});
+	await seedAccountBalance({
+		account: savings.id,
+		owner: user.id,
+		asOf: utcMidnightDaysAgo(50),
+		value: 200_000
+	});
+	await expect(netWorth).toHaveAttribute('aria-busy', 'true');
+	await expect(netWorth).not.toContainText('$');
+
+	releaseHistory();
+	await expect(netWorth).toHaveAttribute('aria-busy', 'false');
+	await expect(netWorth).toContainText('$800');
+	await expect(netWorth).not.toContainText('~');
+});

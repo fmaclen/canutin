@@ -28,13 +28,15 @@
 	const balanceGroups: BalanceGroup[] = ['CASH', 'DEBT', 'INVESTMENT', 'OTHER'];
 	const balanceGroupMeta = getBalanceGroupMeta();
 	// Investment balances include holdings and every total is converted, so showing one before all
-	// of these stores have loaded would flash a partial amount.
+	// of these stores have loaded would flash a partial amount. Rates load newest first, so they only
+	// hold the totals back while a balance still lacks one.
 	const isLoading = $derived(
 		accountsContext.isLoading ||
 			assetsContext.isLoading ||
 			securitiesContext.isLoading ||
 			currenciesContext.isLoading ||
-			exchangeRatesContext.isLoading
+			(exchangeRatesContext.isLoading &&
+				[...accountsContext.accounts, ...assetsContext.assets].some((item) => item.isUnconverted))
 	);
 
 	// NOTE: accounts/assets already carry their own display-currency conversion
