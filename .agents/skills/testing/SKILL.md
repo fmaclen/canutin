@@ -27,7 +27,7 @@ bun run test -- e2e/file.test.ts     # Single file - desktop and mobile in one r
 bun run test -- -g 'test name'       # By name pattern
 ```
 
-Playwright builds the standalone executable and starts it on `PB_PORT`, so specs run against what ships. Browser pages and test helpers use that same origin. Server ownership and test-port preparation live in [local-servers](../local-servers/SKILL.md).
+Playwright builds the standalone executable and starts it on its own port and database, so specs run against what ships and the dev server stays up with its data intact. Browser pages and test helpers use that same origin. Global setup empties the test database on every run, filtered or not. Ports and databases: [local-servers](../local-servers/SKILL.md).
 
 ## E2E
 
@@ -103,9 +103,9 @@ bun run test -- e2e/file.test.ts --repeat-each=10
 
 ### Never run two test commands at once
 
-Wait for each test run to finish before starting the next. Two test commands running at the same time fight over the same PocketBase server and produce false flake. To run several files together, pass them to a single Playwright invocation instead of launching multiple processes.
+Wait for each test run to finish before starting the next. Two test commands running at the same time need the same ports, so the second one stops with a port-in-use error. To run several files together, pass them to a single Playwright invocation instead of launching multiple processes.
 
-If a previous run ended early (Ctrl-C, killed terminal, crashed reporter), PocketBase may linger and the next run will fail to bind. Ownership rules for existing listeners: see [local-servers](../local-servers/SKILL.md).
+If a previous run ended early (Ctrl-C, killed terminal, crashed reporter), its fake Plaid or PocketBase may linger and the next run refuses to start. Stop the listener if it belongs to this checkout; ownership rules are in [local-servers](../local-servers/SKILL.md).
 
 ### Local verification before push
 
@@ -117,19 +117,13 @@ bun run test -- -g 'name of the test you care about'
 
 ## Plaid
 
-Plaid tests never touch the real Plaid API. Playwright starts [`e2e/plaid.server.ts`](../../../e2e/plaid.server.ts), an in-memory stand-in that implements the endpoints the Go backend calls, and points the backend at it through `PLAID_BASE_URL` alongside fake credentials that override anything in `.env`. It listens one port above PocketBase.
+Plaid tests never touch the real Plaid API. Playwright starts [`e2e/plaid.server.ts`](../../../e2e/plaid.server.ts), an in-memory stand-in that implements the endpoints the Go backend calls, and points the backend at it through `PLAID_BASE_URL` alongside fake credentials that override anything in `.env`.
 
 A test declares what a bank returns with `setPlaidItem()` and replaces Plaid's Link widget with `stubPlaidWidget()`, both from [`e2e/plaid.helpers.ts`](../../../e2e/plaid.helpers.ts). Banks are addressed only by their own public token, so derive that token from the seeded user (`public-token-${user.id}`) — the desktop and mobile projects run the same file at the same time and a shared token makes them share a bank.
 
-## Seeding a user for QA
+## Seeding QA data
 
-The user's preferred QA bootstrap is a one-liner that creates a basic user via the existing helpers:
-
-```bash
-bun -e "import('./e2e/pocketbase.helpers').then(m => m.seedUser('alice').then(u => console.log(u.email)))"
-```
-
-Use the printed email with `DEFAULT_PASSWORD` (`123qweasdzxc`) to log in.
+The helpers in `e2e/pocketbase.helpers.ts` reach the test server unless a one-off command sets `SEED_TARGET=dev`, which also disables `resetDatabase`. The command is in [local-servers](../local-servers/SKILL.md#one-qa-server-per-task).
 
 ## Code quality in tests
 
@@ -142,5 +136,5 @@ Test code follows the same rules as production code (see [code-quality](../code-
 
 ## Troubleshooting
 
-- **PocketBase port already in use** - follow the test-port preparation and ownership rules in [local-servers](../local-servers/SKILL.md).
+- **Port already in use** - a test run is active or one left a server behind; find the port in [local-servers](../local-servers/SKILL.md#servers-and-data).
 - **Generated messages missing** - run the relevant quality/build command so Paraglide regenerates output; do not hand-edit generated files.

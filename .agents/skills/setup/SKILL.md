@@ -18,7 +18,7 @@ T3 opens each thread in `.worktrees/<branch>` and runs `scripts/worktree-setup` 
 A slot is claimed by a `.worktree.json`, never by a directory name. Ports follow from the slot and are not inputs:
 
 - Vite dev: `42069 + slot × 100`
-- PocketBase, including the built frontend and Playwright: `42070 + slot × 100`
+- PocketBase: `42070 + slot × 100`, followed by the [test and preview ports](../local-servers/SKILL.md#servers-and-data)
 
 | File             | Content                                   |
 | ---------------- | ----------------------------------------- |

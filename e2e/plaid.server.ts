@@ -97,6 +97,7 @@ function handle(path: string, body: PlaidRequestBody) {
 }
 
 Bun.serve({
+	hostname: '127.0.0.1',
 	port: plaidFakePort(),
 	async fetch(request) {
 		const { pathname } = new URL(request.url);
