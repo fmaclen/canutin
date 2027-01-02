@@ -6,11 +6,19 @@ import fscore, { existsSync, readdirSync, readFileSync, writeFileSync } from 'no
 import os from 'node:os';
 import path from 'node:path';
 
+import { getServers } from './servers';
+
 const projectRoot = process.cwd();
 const pbDir = path.join(projectRoot, 'pocketbase');
 const migrationsDir = path.join(pbDir, 'pb_migrations');
-const dataDir = path.join(pbDir, 'pb_data');
 const TYPEGEN_OUT = path.join(projectRoot, 'src', 'lib', 'pocketbase.schema.ts');
+
+const mode = process.argv[2];
+if (mode !== 'dev' && mode !== 'preview' && mode !== 'test') {
+	throw new Error('Usage: bun scripts/pb-server.ts <dev|preview|test>');
+}
+const { port, dataDir: dataDirName, superuserEmail } = getServers()[mode];
+const dataDir = path.join(pbDir, dataDirName);
 
 function log(msg: string) {
 	console.log(`[pocketbase] ${msg}`);
@@ -114,7 +122,6 @@ async function ensurePocketBase() {
 
 async function startPocketBase(binPath: string) {
 	const host = process.env.PB_HOST || '127.0.0.1';
-	const port = Number(process.env.PB_PORT || 42070);
 	const httpAddr = `${host}:${port}`;
 
 	log(`Starting PocketBase server on http://${httpAddr}...`);
@@ -154,14 +161,17 @@ function runMigrations(binPath: string) {
 }
 
 async function upsertSuperuser(binPath: string) {
-	const email = process.env.PB_SUPERUSER_EMAIL || 'superadmin@example.com';
 	const password = process.env.PB_SUPERUSER_PASSWORD || '123qweasdzxc';
 
 	log('Ensuring superuser account exists (idempotent upsert)...');
-	const res = spawnSync(binPath, ['superuser', 'upsert', email, password, '--dir', dataDir], {
-		cwd: pbDir,
-		encoding: 'utf8'
-	});
+	const res = spawnSync(
+		binPath,
+		['superuser', 'upsert', superuserEmail, password, '--dir', dataDir],
+		{
+			cwd: pbDir,
+			encoding: 'utf8'
+		}
+	);
 	if (res.status !== 0) {
 		const out = `${res.stdout ?? ''}${res.stderr ?? ''}`.trim();
 		throw new Error(`Failed to upsert superuser. ${out ? 'Details: ' + out : ''}`);
@@ -182,15 +192,13 @@ function getTypegenBin() {
 function generateTypesFromServer() {
 	const typegen = getTypegenBin();
 	const host = process.env.PB_HOST || '127.0.0.1';
-	const port = Number(process.env.PB_PORT || 42070);
 	const baseUrl = `http://${host}:${port}`;
-	const email = process.env.PB_SUPERUSER_EMAIL || 'superadmin@example.com';
 	const password = process.env.PB_SUPERUSER_PASSWORD || '123qweasdzxc';
 
 	log(`Generating types from ${baseUrl} -> ${path.relative(projectRoot, TYPEGEN_OUT)}`);
 	const res = spawnSync(
 		typegen,
-		['--url', baseUrl, '--email', email, '--password', password, '--out', TYPEGEN_OUT],
+		['--url', baseUrl, '--email', superuserEmail, '--password', password, '--out', TYPEGEN_OUT],
 		{ stdio: 'inherit' }
 	);
 	return res.status ?? 1;
@@ -231,20 +239,19 @@ function watchMigrationsAndTypegen() {
 	}
 }
 
-const isDev = process.env.IS_DEV === 'true';
-
 (async () => {
 	try {
 		log(`Host: ${os.platform()} ${os.arch()}`);
 		// Outside development, run the packaged executable that `build:binary` leaves at the root
-		const binPath = isDev
-			? await ensurePocketBase()
-			: path.join(projectRoot, process.platform === 'win32' ? 'canutin.exe' : 'canutin');
+		const binPath =
+			mode === 'dev'
+				? await ensurePocketBase()
+				: path.join(projectRoot, process.platform === 'win32' ? 'canutin.exe' : 'canutin');
 		runMigrations(binPath);
 		await upsertSuperuser(binPath);
 		await startPocketBase(binPath);
 
-		if (isDev) {
+		if (mode === 'dev') {
 			try {
 				await generateTypesWithRetry();
 			} catch (e) {

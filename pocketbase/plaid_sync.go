@@ -154,7 +154,12 @@ func writePlaidCashTransaction(app core.App, collection *core.Collection, sessio
 	record.Set("description", description)
 	// Plaid reports money out as positive; Canutin stores expenses as negative values.
 	record.Set("value", value)
-	if err := app.Save(record); err != nil {
+	if created {
+		err = saveNewTransaction(app, record)
+	} else {
+		err = app.Save(record.IgnoreUnchangedFields(true))
+	}
+	if err != nil {
 		return false, false, "", fmt.Errorf("save transaction: %w", err)
 	}
 	if reconcileExisting {

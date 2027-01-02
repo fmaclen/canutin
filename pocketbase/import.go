@@ -1046,7 +1046,7 @@ func handleImport(app core.App, re *core.RequestEvent) error {
 		txRec.Set("excluded", boolToTimestamp(tx.Excluded))
 		txRec.Set("owner", ownerID)
 		txRec.Set("importSession", session.Id)
-		if err := app.Save(txRec); err == nil {
+		if err := saveNewTransaction(app, txRec); err == nil {
 			result.Transactions.Created++
 			accountsWithImportedTransactions[accountID] = struct{}{}
 		} else {
@@ -1340,8 +1340,14 @@ func handleRevert(app core.App, re *core.RequestEvent) error {
 				"labels ~ {:labelId} && owner = {:owner}",
 				map[string]any{"labelId": lbl.Id, "owner": auth.Id},
 			)
-			if err != nil {
+			if err == nil {
+				continue
+			}
+			_, err = txApp.FindFirstRecordByData("transactionRules", "label", lbl.Id)
+			if errors.Is(err, sql.ErrNoRows) {
 				txApp.Delete(lbl)
+			} else if err != nil {
+				return fmt.Errorf("check transaction rules for label: %w", err)
 			}
 		}
 

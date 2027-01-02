@@ -1,5 +1,6 @@
 import PocketBase from 'pocketbase';
 
+import { getServers } from '../scripts/servers';
 import {
 	AccountsBalanceGroupOptions,
 	ExchangeRatesSourceOptions,
@@ -22,8 +23,12 @@ import {
 
 export const DEFAULT_PASSWORD = '123qweasdzxc';
 
-export const PB_URL = `http://127.0.0.1:${process.env.PB_PORT ?? 42070}`;
-const SUPERADMIN_EMAIL = 'superadmin@example.com';
+// SEED_TARGET=dev lets a one-off command seed the development server; everything else, tests
+// included, reaches only the test server.
+const seedsDev = process.env.SEED_TARGET === 'dev';
+const server = getServers()[seedsDev ? 'dev' : 'test'];
+
+export const PB_URL = `http://127.0.0.1:${server.port}`;
 export const DEMO_EMAIL = 'demo@canutin.com';
 
 // Every seed helper below signs in as superuser, and PocketBase verifies the password with
@@ -38,7 +43,7 @@ export function getAdminPB() {
 		const pb = new PocketBase(PB_URL).autoAuthRefresh(false) as TypedPocketBase;
 		adminPB = pb
 			.collection('_superusers')
-			.authWithPassword(SUPERADMIN_EMAIL, DEFAULT_PASSWORD)
+			.authWithPassword(server.superuserEmail, DEFAULT_PASSWORD)
 			.then(() => pb)
 			.catch((error) => {
 				// Clear the cache so a failed sign-in doesn't poison every later call
@@ -69,10 +74,12 @@ export async function pbSend(path: string, body: Record<string, unknown>, email?
 }
 
 export async function resetDatabase() {
+	if (seedsDev) throw new Error('resetDatabase only runs against the test server');
 	const pbAdmin = await getAdminPB();
 	// Required relation fields prevent a single transactional user truncate from cascading.
 	// Empty dependent collections first so every truncate either succeeds or fails the test run.
 	for (const collection of [
+		'transactionRules',
 		'transactions',
 		'transactionLabels',
 		'accountBalances',

@@ -7,12 +7,13 @@ node_modules
 .netlify
 .wrangler
 /.svelte-kit
+/.svelte-kit-dev
 /build
 /canutin
 /canutin.exe
 /pb_data
 pocketbase/frontend
-pocketbase/pb_data
+pocketbase/pb_data*
 pocketbase/CHANGELOG.md
 pocketbase/LICENSE.md
 pocketbase/pocketbase

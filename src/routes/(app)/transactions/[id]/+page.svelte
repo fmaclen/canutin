@@ -11,6 +11,7 @@
 	import CurrencyField from '$lib/components/currency-field.svelte';
 	import Fieldset from '$lib/components/fieldset.svelte';
 	import FormFieldRow from '$lib/components/form-field-row.svelte';
+	import Link from '$lib/components/link.svelte';
 	import Page from '$lib/components/page.svelte';
 	import SectionTitle from '$lib/components/section-title.svelte';
 	import Section from '$lib/components/section.svelte';
@@ -21,6 +22,7 @@
 	import { Label } from '$lib/components/ui/label/index.js';
 	import { Skeleton } from '$lib/components/ui/skeleton/index.js';
 	import { Textarea } from '$lib/components/ui/textarea/index.js';
+	import { IsMobile } from '$lib/hooks/is-mobile.svelte.js';
 	import { logError } from '$lib/logger';
 	import { m } from '$lib/paraglide/messages';
 	import type { TransactionsResponse } from '$lib/pocketbase.schema';
@@ -30,6 +32,7 @@
 	const pb = getPocketBaseContext();
 	const auth = getAuthContext();
 	const accountsContext = getAccountsContext();
+	const isMobile = new IsMobile();
 
 	const transactionId = $derived(page.params.id);
 	const ownerId = $derived(auth.currentUserId);
@@ -58,7 +61,7 @@
 		...(selectedAccount
 			? [{ label: selectedAccount.name, href: resolve(`/accounts/${selectedAccount.id}`) }]
 			: []),
-		{ label: m.transactions_edit_page_title() }
+		{ label: isMobile.current ? m.nav_edit() : m.transactions_edit_page_title() }
 	]);
 
 	$effect(() => {
@@ -171,7 +174,20 @@
 	}
 </script>
 
-<Page pageTitle={m.transactions_edit_page_title()} {crumbs}>
+{#snippet actions()}
+	<Link
+		href="{resolve('/transactions/rules/add')}?transaction={transactionId}&from={encodeURIComponent(
+			page.url.pathname + page.url.search
+		)}"
+		class="text-sm">{m.transactions_rules_add_page_title()}</Link
+	>
+{/snippet}
+
+<Page
+	pageTitle={m.transactions_edit_page_title()}
+	{crumbs}
+	actions={canWrite ? actions : undefined}
+>
 	{#if !isLoading && transaction && !canWrite}
 		<Section>
 			<SharedRecordReadonlyBanner title={m.transactions_readonly_title()} />

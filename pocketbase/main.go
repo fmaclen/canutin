@@ -220,6 +220,13 @@ func main() {
 			return handleRevert(e.App, re)
 		}).Bind(apis.RequireAuth())
 
+		e.Router.POST("/api/canutin/transaction-rules/preview", previewTransactionRuleHandler(e.App)).Bind(
+			apis.RequireAuth("users"),
+		)
+		e.Router.POST("/api/canutin/transaction-rules/apply", applyTransactionRuleHandler(e.App)).Bind(
+			apis.RequireAuth("users"),
+		)
+
 		e.Router.POST("/api/canutin/securities/with-initial-transaction", createSecurityWithInitialTransactionHandler(e.App)).Bind(
 			apis.RequireAuth("users"),
 		)
@@ -243,7 +250,7 @@ func main() {
 
 	app.OnRecordCreateRequest("accounts").BindFunc(validateAPIKeyAccountWrite)
 	app.OnRecordUpdateRequest("accounts").BindFunc(validateAPIKeyAccountWrite)
-	app.OnRecordDeleteRequest("accounts", "assets").BindFunc(validateAPIKeyDeleteRequest)
+	app.OnRecordDeleteRequest("accounts", "assets", "transactionLabels").BindFunc(validateAPIKeyDeleteRequest)
 	app.OnRecordEnrich("accountShares", "assetShares").BindFunc(hideShareEmailFromAPIKey)
 
 	// NOTE: blocks creating or editing a balance/transaction on a closed account. Request-bound
@@ -414,6 +421,9 @@ func main() {
 		return e.Next()
 	})
 
+	app.OnRecordValidate("transactionRules").BindFunc(validateTransactionRule)
+	app.OnRecordDelete("transactionLabels").BindFunc(deleteLabelOnlyRules)
+
 	app.OnRecordValidate("assetBalances").BindFunc(func(e *core.RecordEvent) error {
 		if err := validateSecurityOwnerImmutable(e.Record); err != nil {
 			return err
@@ -443,6 +453,9 @@ func main() {
 
 	app.OnRecordAfterUpdateSuccess("transactions").BindFunc(func(e *core.RecordEvent) error {
 		enqueueRatesForChild(e.App, e.Record)
+		if e.Record.GetBool(balanceUnaffectedField) {
+			return e.Next()
+		}
 		oldAID := e.Record.Original().GetString("account")
 		newAID := e.Record.GetString("account")
 		if oldAID != "" && oldAID != newAID {

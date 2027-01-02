@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { defineConfig, devices } from '@playwright/test';
 
 import { plaidFakePort } from './e2e/plaid.helpers';
+import { getServers } from './scripts/servers';
 
 // Worktrees pin their ports in a repo-local .env; load it here so an unsourced
 // shell still targets this checkout's servers instead of the defaults below.
@@ -21,8 +22,8 @@ const trace = isCI ? 'on-first-retry' : 'retain-on-failure';
 // their outcome. They run once under the api project; desktop and mobile ignore them.
 const API_TESTS = '**/*.api.test.ts';
 
-const PB_PORT = Number(process.env.PB_PORT ?? 42070);
-const BASE_URL = `http://127.0.0.1:${PB_PORT}`;
+const { port: TEST_PORT } = getServers().test;
+const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
 
 export default defineConfig({
 	globalSetup: 'e2e/global.setup.ts',
@@ -30,11 +31,11 @@ export default defineConfig({
 		{
 			command: 'bun e2e/plaid.server.ts',
 			port: plaidFakePort(),
-			reuseExistingServer: true
+			reuseExistingServer: false
 		},
 		{
-			command: 'bun run preview',
-			port: PB_PORT,
+			command: 'bun run build:binary && bun scripts/pb-server.ts test',
+			port: TEST_PORT,
 			// Compiling the executable without a Go cache takes longer than the default minute
 			timeout: 180_000,
 			reuseExistingServer: false,

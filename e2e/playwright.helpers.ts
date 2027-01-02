@@ -98,7 +98,7 @@ export async function renewSession(page: Page) {
 }
 
 // Label → route map used by goToPageViaSidebar. Keep in sync with app-sidebar.svelte,
-// nav-user.svelte, and settings/+layout.svelte (Imports and API & Agents live in the settings SubNav).
+// nav-user.svelte, and settings/+layout.svelte (Imports and API & Agents live in the settings SubNav, Rules in the transactions one).
 const SIDEBAR_ROUTES: Record<string, string> = {
 	Accounts: '/accounts',
 	Currencies: '/currencies',
@@ -112,6 +112,7 @@ const SIDEBAR_ROUTES: Record<string, string> = {
 	Trends: '/trends',
 	Imports: '/settings/imports',
 	'API & Agents': '/settings/api',
+	Rules: '/transactions/rules',
 	Settings: '/settings'
 };
 

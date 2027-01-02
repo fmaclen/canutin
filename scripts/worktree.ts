@@ -14,6 +14,8 @@ import {
 import { createServer } from 'node:net';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
+import { serverPorts } from './servers';
+
 interface WorktreeConfig {
 	slot: number;
 	branch: string;
@@ -226,7 +228,8 @@ function pathBelongsToWorktree(processCwd: string, worktreePath: string) {
 function getListeners(managed: ManagedWorktree, primaryCheckout: string) {
 	const owned = new Set<number>();
 	const foreign = new Set<number>();
-	for (const port of [managed.config.ports.vite, managed.config.ports.pocketbase]) {
+	const { vite, pocketbase } = managed.config.ports;
+	for (const port of [vite, ...Object.values(serverPorts(pocketbase))]) {
 		for (const pid of getListenerPids(port, primaryCheckout)) {
 			const processCwd = getProcessCwd(pid, primaryCheckout);
 			if (processCwd === null) continue;
@@ -433,7 +436,7 @@ function slotPorts(slot: number) {
 	return { vite: 42069 + slot * 100, pocketbase: 42070 + slot * 100 };
 }
 
-// Lowest slot claimed by no .worktree.json or NN-- directory whose port pair is free.
+// Lowest slot claimed by no .worktree.json or NN-- directory whose ports are all free.
 async function findFreeSlot(worktreesRoot: string) {
 	const occupiedSlots = new Set<number>();
 	for (const worktree of getManagedWorktrees(worktreesRoot))
@@ -448,7 +451,7 @@ async function findFreeSlot(worktreesRoot: string) {
 		if (ports.pocketbase > 65535)
 			fail('No available worktree slot has a valid deterministic port pair');
 		const portsAreFree = await Promise.all(
-			[ports.vite, ports.pocketbase].map(
+			[ports.vite, ...Object.values(serverPorts(ports.pocketbase))].map(
 				(port) =>
 					new Promise<boolean>((resolvePromise) => {
 						const server = createServer();

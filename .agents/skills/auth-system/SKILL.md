@@ -85,9 +85,10 @@ Nothing is cached: revoking, expiring, or deleting the owner applies to the next
 - **Shares without emails.** Keys read shares because valuing shared records needs them, minus
   `recipientEmail`. A field hidden from keys needs both the enrich hook and the check in `apiKeyFieldGuard`,
   or filtering would still reveal it.
-- **Bank links and shares stay interactive.** A key cannot edit an account's bank link, revert a Plaid sync
-  whose connection still exists, or remove a linked or shared account or asset, by deletion or by reverting
-  the import that created it. A new route that deletes either must call `checkAPIKeyDelete` first.
+- **Bank links, shares and transaction rules stay interactive.** A key cannot edit an account's bank link, revert
+  a Plaid sync whose connection still exists, or remove a linked or shared account or asset, or an account or
+  label used by a transaction rule, by deletion or by reverting the import that created it. A new route that
+  deletes any of them must call `checkAPIKeyDelete` first.
 - **Never issue a session from a key.** Keep auth, key, share, Plaid, file-token, batch, and realtime routes
   off the lists.
 - **Status codes.** 401 for an unknown, expired, or revoked key; 403 for anything the key may not do.

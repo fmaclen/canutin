@@ -6,14 +6,14 @@ Canutin is built with SvelteKit, PocketBase, and Bun. Install [Bun](https://bun.
 bun install && bunx playwright install && bun run test
 ```
 
-For local development, run `bun run dev`. To run Canutin the way it ships, use `bun run preview`. Both use development ports, set in `.env`, instead of `8090`.
+For local development, run `bun run dev`. To run Canutin the way it ships, use `bun run preview`. Both use development ports, set in `.env`, instead of `8090`. Development, previews, and tests each keep their own database, so they can run at the same time.
 
 | Command                | Description                                                                |
 | ---------------------- | -------------------------------------------------------------------------- |
 | `bun run dev`          | Start PocketBase and Vite with a same-origin API proxy                     |
 | `bun run build`        | Build the static app into `build/`                                         |
 | `bun run build:binary` | Build the `canutin` executable                                             |
-| `bun run preview`      | Build the executable and run it on the dev database                        |
+| `bun run preview`      | Build the executable and run it on a preview database                      |
 | `bun run check`        | Type-check with svelte-check                                               |
 | `bun run lint`         | Prettier check + ESLint                                                    |
 | `bun run verify`       | Non-mutating gate: lint, type-check, and build                             |
