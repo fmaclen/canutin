@@ -5,6 +5,7 @@ import Footer from './table-footer.svelte';
 import Head from './table-head.svelte';
 import Header from './table-header.svelte';
 import Row from './table-row.svelte';
+import SlidingRows from './table-sliding-rows.svelte';
 import Root from './table.svelte';
 
 export {
@@ -15,6 +16,7 @@ export {
 	Head,
 	Header,
 	Row,
+	SlidingRows,
 	SortableHead,
 	//
 	Root as Table,
@@ -24,5 +26,6 @@ export {
 	Head as TableHead,
 	Header as TableHeader,
 	Row as TableRow,
+	SlidingRows as TableSlidingRows,
 	SortableHead as TableSortableHead
 };

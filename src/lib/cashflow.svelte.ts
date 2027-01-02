@@ -41,6 +41,7 @@ class CashflowContext {
 	});
 
 	periods: CashflowPeriod[] = $state([]);
+	arePeriodsConverted: boolean = $state(false);
 	isLoading: boolean = $state(true);
 
 	private _pb: PocketBaseContext;
@@ -74,6 +75,7 @@ class CashflowContext {
 		// transactions getFullList on every balance event (the regression this fixes).
 		$effect(() => {
 			const accounts = this._accountsContext.accounts;
+			void this._fx.canConvert;
 			// Wait for the accounts to land, or the empty list fetches once and the loaded list again.
 			if (this._accountsContext.isLoading) return;
 			const watchedAccountsKey = this.getWatchedAccountsKey(accounts);
@@ -175,6 +177,7 @@ class CashflowContext {
 		this.avgYtd = avgYtd;
 		this.avg1y = avg1y;
 		this.periods = periods;
+		this.arePeriodsConverted = this._fx.canConvert;
 	}
 
 	dispose() {

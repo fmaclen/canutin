@@ -5,6 +5,7 @@
 	import Currency, { getCurrencyFxLabel } from '$lib/components/currency.svelte';
 	import Empty from '$lib/components/empty.svelte';
 	import KeyValue from '$lib/components/key-value.svelte';
+	import { slideToPlace } from '$lib/components/live-motion';
 	import Page from '$lib/components/page.svelte';
 	import RecordLink from '$lib/components/record-link.svelte';
 	import SectionTitle from '$lib/components/section-title.svelte';
@@ -164,12 +165,30 @@
 
 		return groups;
 	});
+
+	// Svelte measures rows only after their card has moved, too late to know where they were
+	let balances: HTMLElement | undefined = $state();
+	const placesInCard = new WeakMap<Element, number>();
+	$effect.pre(() => {
+		void grouped;
+		for (const row of balances?.querySelectorAll('li') ?? [])
+			placesInCard.set(row, row.getBoundingClientRect().y - cardOf(row).getBoundingClientRect().y);
+	});
+
+	function cardOf(row: Element) {
+		return row.closest('[role=region]')!;
+	}
+
+	function slideWithinCard(row: Element, { to }: { to: DOMRect }) {
+		const y = cardOf(row).getBoundingClientRect().y + placesInCard.get(row)!;
+		return slideToPlace(row, { from: new DOMRect(to.x, y, to.width, to.height), to });
+	}
 </script>
 
 <Page pageTitle={m.sidebar_balance_sheet()}>
 	<Section>
 		<SectionTitle title={m.balance_sheet_section_balances()} />
-		<div class="grid gap-x-6 gap-y-8 md:grid-cols-2 xl:grid-cols-4">
+		<div class="grid gap-x-6 gap-y-8 md:grid-cols-2 xl:grid-cols-4" bind:this={balances}>
 			{#each balanceGroups as balanceGroup (balanceGroup)}
 				<div class="balances-cell flex w-full flex-col gap-3" data-testid={balanceGroup}>
 					<KeyValue
@@ -189,6 +208,7 @@
 								class="bg-background overflow-hidden rounded-sm shadow-md"
 								role="region"
 								aria-label={balanceType.name}
+								animate:slideToPlace
 							>
 								<div class="flex items-center justify-between border-b px-4 py-3.5">
 									<div class="text-sm font-medium">{balanceType.name}</div>
@@ -207,7 +227,8 @@
 								<ul>
 									{#each balanceType.items as item (item.id)}
 										<li
-											class="odd:bg-sidebar flex items-center justify-between gap-2 border-b border-dashed px-4 py-3 text-balance last:border-b-0"
+											class="bg-background odd:bg-sidebar flex items-center justify-between gap-2 border-b border-dashed px-4 py-3 text-balance last:border-b-0"
+											animate:slideWithinCard
 										>
 											<RecordLink
 												type={item.type}

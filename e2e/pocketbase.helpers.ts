@@ -224,6 +224,7 @@ export async function seedAsset(assetInput: {
 	owner: UsersRecord['id'];
 	sold?: AssetsRecord['sold'];
 	excluded?: AssetsRecord['excluded'];
+	currency?: AssetsRecord['currency'];
 }) {
 	const pbAdmin = await getAdminPB();
 	const balanceType = await getOrCreateBalanceType(
@@ -250,6 +251,7 @@ export async function seedSecurity(securityInput: {
 	name: SecuritiesRecord['name'];
 	owner: SecuritiesRecord['owner'];
 	symbol?: SecuritiesRecord['symbol'];
+	currency?: SecuritiesRecord['currency'];
 }) {
 	const pb = await getAdminPB();
 	return await pb.collection('securities').create(securityInput);
