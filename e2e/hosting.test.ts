@@ -6,13 +6,24 @@ import { seedUser } from './pocketbase.helpers';
 test('PocketBase serves direct app URLs and preserves login across reloads', async ({ page }) => {
 	const user = await seedUser('rosemary');
 	const apiRequests: string[] = [];
+	const fontRequests: string[] = [];
 	page.on('request', (request) => {
+		if (['font', 'stylesheet'].includes(request.resourceType())) fontRequests.push(request.url());
 		if (new URL(request.url()).pathname.startsWith('/api/')) apiRequests.push(request.url());
 	});
 
 	// A fresh visit to a protected deep link must serve the app and reach the login form.
 	await page.goto('/settings/api');
 	await expect(page).toHaveURL('/auth');
+	await expect
+		.poll(() =>
+			page.evaluate(() =>
+				[...document.fonts].some(
+					({ family, status }) => family.includes('Inter Variable') && status === 'loaded'
+				)
+			)
+		)
+		.toBe(true);
 	await signIn(page, user.email);
 	await expect(page).toHaveURL('/big-picture');
 
@@ -32,4 +43,7 @@ test('PocketBase serves direct app URLs and preserves login across reloads', asy
 		true
 	);
 	expect(apiRequests.every((url) => new URL(url).origin === new URL(page.url()).origin)).toBe(true);
+	expect(fontRequests.every((url) => new URL(url).origin === new URL(page.url()).origin)).toBe(
+		true
+	);
 });
