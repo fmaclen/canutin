@@ -1,16 +1,20 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import { getBalanceGroupMeta } from '$lib/account-utils';
 	import { getAssetsContext } from '$lib/assets.svelte';
 	import { formatNativeCurrency } from '$lib/components/currency';
 	import KeyValue from '$lib/components/key-value.svelte';
+	import Number from '$lib/components/number.svelte';
 	import SectionTitle from '$lib/components/section-title.svelte';
 	import Section from '$lib/components/section.svelte';
 	import SharedRecordReadonlyBanner from '$lib/components/shared-record-readonly-banner.svelte';
 	import TimeSeriesChart from '$lib/components/time-series-chart.svelte';
+	import { Badge } from '$lib/components/ui/badge/index.js';
 	import { m } from '$lib/paraglide/messages';
 	import { AssetsBalanceGroupOptions, type AssetBalancesResponse } from '$lib/pocketbase.schema';
 	import { getPocketBaseContext } from '$lib/pocketbase.svelte';
 	import { projectSignedValue } from '$lib/sharing';
+	import { formatDate } from '$lib/utils';
 
 	const assetsContext = getAssetsContext();
 	const pb = getPocketBaseContext();
@@ -75,18 +79,22 @@
 {/if}
 
 <Section>
-	<SectionTitle title={m.assets_overview_section_summary()} />
+	<SectionTitle title={m.overview_section_summary()} />
 	<div
 		role="region"
-		aria-label={m.assets_overview_section_summary()}
-		class="grid grid-cols-1 gap-2 sm:grid-cols-2"
+		aria-label={m.overview_section_summary()}
+		class="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4"
 	>
 		<KeyValue
 			title={m.assets_label_market_value()}
 			value={asset?.displayMarketValue ?? null}
 			variant="outline"
 			decimalScale={2}
+			isConverted={asset?.isConverted}
 			isUnconverted={asset?.isUnconverted}
+			missingCurrency={asset?.missingCurrency}
+			nativeCurrency={asset?.currency}
+			nativeValue={asset?.marketValue}
 			isLoading={!loaded}
 		/>
 		<KeyValue
@@ -94,9 +102,26 @@
 			value={asset?.displayBookValue ?? null}
 			variant="outline"
 			decimalScale={2}
+			isConverted={asset?.isConverted}
 			isUnconverted={asset?.isUnconverted}
+			missingCurrency={asset?.missingCurrency}
+			nativeCurrency={asset?.currency}
+			nativeValue={asset?.bookValue}
 			isLoading={!loaded}
 		/>
+		<KeyValue title={m.summary_last_updated()} variant="outline" isLoading={!loaded}>
+			{#if asset?.balanceAsOf}
+				<Number value={formatDate(asset.balanceAsOf)} />
+			{:else}
+				<span class="text-muted-foreground">~</span>
+			{/if}
+		</KeyValue>
+		<KeyValue title={m.assets_label_balance_group()} variant="outline" isLoading={!loaded}>
+			{#if asset}
+				{@const group = getBalanceGroupMeta()[asset.balanceGroup]}
+				<Badge variant={group.variant} class="-my-1 align-middle">{group.label}</Badge>
+			{/if}
+		</KeyValue>
 	</div>
 </Section>
 

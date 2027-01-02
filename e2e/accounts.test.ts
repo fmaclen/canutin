@@ -502,6 +502,12 @@ test('account overview keeps the balance history section and swaps its empty sta
 	await expect(page.getByRole('heading', { name: 'Balance history' })).toBeVisible();
 	await expect(page.getByText('No balance history yet')).toBeVisible();
 
+	const currentBalance = page.getByRole('region', { name: 'Current balance' });
+	const lastUpdated = page.getByRole('region', { name: 'Last updated' });
+	await expect(currentBalance).toContainText('$1,000.00');
+	await expect(lastUpdated).toContainText('2025-01-01');
+	await expect(page.getByRole('region', { name: 'Balance group' })).toContainText('Cash');
+
 	await seedAccountBalance({
 		account: account.id,
 		owner: user.id,
@@ -510,6 +516,8 @@ test('account overview keeps the balance history section and swaps its empty sta
 	});
 	await expect(page.getByText('No balance history yet')).not.toBeVisible();
 	await expect(page.getByRole('img', { name: 'Balance' })).toBeVisible();
+	await expect(currentBalance).toContainText('$2,000.00');
+	await expect(lastUpdated).toContainText('2025-02-01');
 
 	// Drag across the chart from the first balance point to the second to compare them
 	await dragChart(page, page.getByRole('img', { name: 'Balance' }), 0.25, 0.75, 0.5, 0);
@@ -530,6 +538,8 @@ test('account overview keeps the balance history section and swaps its empty sta
 		.getByRole('tab', { name: '3M' })
 		.click();
 	await expect(page.getByText('No data in this period')).toBeVisible();
+	await expect(currentBalance).toContainText('$2,000.00');
+	await expect(lastUpdated).toContainText('2025-02-01');
 	await page
 		.getByRole('tablist', { name: 'Balance history period' })
 		.getByRole('tab', { name: 'MAX' })
@@ -613,6 +623,9 @@ test('account overview charts an investment account from its security positions'
 	await signIn(page, user.email);
 	await goToRecordDetail(page, 'Accounts', 'Index Brokerage');
 	await expect(page.getByRole('img', { name: 'Balance' })).toBeVisible();
+	await expect(page.getByRole('region', { name: 'Trades' })).toContainText('0');
+	await expect(page.getByRole('region', { name: 'Current balance' })).toContainText('$1,800.00');
+	await expect(page.getByRole('region', { name: 'Last updated' })).toContainText('2025-02-01');
 
 	// The charted series is the position's market value, so the two points are $1,000 and
 	// $1,800 - dragging between them reports the $800 gain from more shares at a higher price
@@ -707,6 +720,15 @@ test('account overview samples transactions and trades with links to filtered le
 	await expect(page.getByText('Bought Acme')).toBeVisible();
 	await expect(page.getByRole('heading', { name: 'Recent transactions' })).toBeVisible();
 	await expect(page.getByRole('heading', { name: 'Recent trades' })).toBeVisible();
+	const summary = page.getByRole('region', { name: 'Summary' });
+	await expect(summary.getByRole('region')).toContainText([
+		'Current balance',
+		'Last updated',
+		'Trades',
+		'Balance group'
+	]);
+	await expect(summary.getByRole('region', { name: 'Trades' })).toContainText('1');
+	await expect(summary.getByRole('region', { name: 'Balance group' })).toContainText('Investments');
 
 	const brokeragePositions = await page
 		.getByRole('heading', { name: 'Top positions' })
@@ -730,6 +752,15 @@ test('account overview samples transactions and trades with links to filtered le
 	await goToRecordDetail(page, 'Accounts', 'Empty Vault');
 	await expect(page.getByText('No transactions yet')).toBeVisible();
 	await expect(page.getByText('No trades yet')).toBeVisible();
+	await expect(summary.getByRole('region')).toContainText([
+		'Current balance',
+		'Last updated',
+		'Transactions',
+		'Balance group'
+	]);
+	await expect(summary.getByRole('region', { name: 'Current balance' })).toContainText('$0.00');
+	await expect(summary.getByRole('region', { name: 'Last updated' })).toContainText('~');
+	await expect(summary.getByRole('region', { name: 'Transactions' })).toContainText('0');
 	await expect(page.getByRole('link', { name: /View all/ })).not.toBeVisible();
 
 	const emptyAccountPositions = await page
@@ -752,7 +783,8 @@ test('account overview caps top positions at five and links to the filtered port
 		symbol: `P${index + 1}`
 	}));
 	const {
-		accounts: [account]
+		accounts: [account],
+		securities: [security]
 	} = await seedPortfolio(user.id, {
 		accounts: ['Focused Brokerage'],
 		securities,
@@ -765,6 +797,16 @@ test('account overview caps top positions at five and links to the filtered port
 			costBasis: (index + 1) * 80
 		}))
 	});
+	for (const day of [1, 2, 3, 4, 5, 6]) {
+		await seedTrade({
+			account: account.id,
+			owner: user.id,
+			security: security.id,
+			date: `2025-01-0${day}T00:00:00.000Z`,
+			type: SecurityTransactionsTypeOptions.buy,
+			description: `Purchase ${day}`
+		});
+	}
 
 	await page.goto('/');
 	await signIn(page, user.email);
@@ -777,4 +819,7 @@ test('account overview caps top positions at five and links to the filtered port
 
 	const viewAll = page.getByRole('link', { name: 'View all 6 positions' });
 	await expect(viewAll).toHaveAttribute('href', `/portfolio?account=${account.id}`);
+
+	await expect(page.getByRole('link', { name: 'View all 6 trades' })).toBeVisible();
+	await expect(page.getByRole('region', { name: 'Trades' })).toContainText('6');
 });

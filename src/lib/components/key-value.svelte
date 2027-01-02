@@ -1,4 +1,6 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
+
 	import Currency from '$lib/components/currency.svelte';
 	import Number from '$lib/components/number.svelte';
 	import { Skeleton } from '$lib/components/ui/skeleton/index.js';
@@ -15,18 +17,28 @@
 		variant = 'filled',
 		format = 'currency',
 		decimalScale = 0,
+		isConverted = false,
 		isUnconverted = false,
 		isPartial = false,
-		isLoading = false
+		missingCurrency = null,
+		nativeCurrency,
+		nativeValue,
+		isLoading = false,
+		children
 	}: {
 		title: string;
-		value: number | null;
+		value?: number | null;
 		variant?: Variant;
 		format?: 'currency' | 'number' | 'percent';
 		decimalScale?: number;
+		isConverted?: boolean;
 		isUnconverted?: boolean;
 		isPartial?: boolean;
+		missingCurrency?: string | null;
+		nativeCurrency?: string;
+		nativeValue?: number;
 		isLoading?: boolean;
+		children?: Snippet;
 	} = $props();
 
 	const variantClasses: Record<Variant, string> = {
@@ -44,7 +56,7 @@
 </script>
 
 <div
-	class="flex items-center justify-between rounded-sm px-4 py-3.5 {variantClasses[variant]}"
+	class="flex items-center justify-between gap-2 rounded-sm px-4 py-3.5 {variantClasses[variant]}"
 	role="region"
 	aria-label={title}
 	aria-busy={isLoading}
@@ -53,6 +65,8 @@
 	<div class="flex-1 text-right font-mono text-lg tabular-nums">
 		{#if isLoading}
 			<Skeleton class="ml-auto h-lh w-24 {onColoredSurface ? 'bg-white/20' : ''}" />
+		{:else if children}
+			{@render children()}
 		{:else if value === null}
 			<span class="text-muted-foreground">~</span>
 		{:else if format === 'percent'}
@@ -77,7 +91,18 @@
 		{:else if format === 'number'}
 			<Number value={value.toLocaleString(getFormattingLocale())} />
 		{:else}
-			<Currency {value} {decimalScale} {isUnconverted} {isPartial} {onColoredSurface} isAnimated />
+			<Currency
+				{value}
+				{decimalScale}
+				{isConverted}
+				{isUnconverted}
+				{isPartial}
+				{missingCurrency}
+				{nativeCurrency}
+				{nativeValue}
+				{onColoredSurface}
+				isAnimated={!isUnconverted}
+			/>
 		{/if}
 	</div>
 </div>
