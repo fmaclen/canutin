@@ -49,7 +49,7 @@ Each skill lives at `.agents/skills/<slug>/SKILL.md`. Read the ones that match t
 | Synopsis                                               | Slug               |
 | ------------------------------------------------------ | ------------------ |
 | Worktrees: T3 attach, hand-made create, list, remove   | setup              |
-| Local server ownership, ports, and tailnet publishing  | local-servers      |
+| The one QA server per task, ports, and databases       | local-servers      |
 | How to verify changes locally before requesting review | verify             |
 | How to diagnose failed checks and avoid wasting CI     | failure-discipline |
 | How to change PocketBase schema safely                 | pb-migrate         |

@@ -1,6 +1,6 @@
 ---
 name: local-servers
-description: Local server ownership, ports, start/stop rules, and publishing Canutin to the tailnet
+description: The task's one hot-reload QA server, its seeded data and link; ports and databases for dev, tests and packaged previews; server ownership
 ---
 
 # Local servers
@@ -9,27 +9,41 @@ description: Local server ownership, ports, start/stop rules, and publishing Can
 
 In a checkout under `/.worktrees/` the slot's servers are yours: start, stop, and restart them as the work needs, following the fleet `worktree-dev` skill. Everywhere else, and for any listener whose process cwd is another checkout, the listener is the user's. Reuse it if healthy and never stop it.
 
-Playwright starts and stops its own PocketBase. Stop this checkout's manual server before running tests; Playwright requires the port to be free so it can use its test build and fake Plaid configuration.
+## One QA server per task
 
-## Ports and commands
-
-Read ports from the checkout's generated `.env`, as described in [setup](../setup/SKILL.md). `PB_PORT` defaults to `42070`; this serves the built app, API, and admin UI. `VITE_PORT` selects the optional Vite development server, which defaults to `5173` outside worktrees.
-
-```bash
-bun run dev       # PocketBase plus Vite with hot reload and an API/admin proxy
-bun run preview   # Builds the standalone executable and runs it on the dev database
-bun run pb        # PocketBase with schema type generation and demo enabled
-bun run pb:reset  # Wipe the PocketBase dev database
-```
-
-## Publishing for another device
-
-`dev-link PORT` proxies a loopback port to `https://<host>.ts.net:PORT` and prints that URL. Publish one port. For QA of the built app:
+QA runs on `bun run dev`: one server per task, left running until the task is done, tests included. Start it detached and publish only the Vite port:
 
 ```bash
 set -a; source .env; set +a
-bun run preview &
-dev-link "$PB_PORT"
+mkdir -p temp
+nohup bun run dev > temp/dev.log 2>&1 < /dev/null &
+dev-link "$VITE_PORT"
 ```
 
-For hot reload, run `bun run dev` and publish `VITE_PORT` instead. Its API proxy keeps requests on the same public origin. Vite listens on `127.0.0.1` with strict ports and accepts `.ts.net` hosts. `worktree-done` unpublishes the slot's ports.
+Give the user that URL. **Try the demo** on the sign-in page signs in to the seeded example account; any `@example.com` user in the dev database also gets a one-click button there. To add one:
+
+```bash
+SEED_TARGET=dev bun -e "import('./e2e/pocketbase.helpers').then(m => m.seedUser('alice').then(u => console.log(u.email)))"
+```
+
+- Svelte, TypeScript, CSS, and message edits hot reload. A new route's `./$types` reach the editor after `bun run check`.
+- A Go edit needs a restart of `bun run dev`, which rebuilds the binary. So does a migration file you did not create through the API.
+- Every PocketBase start, and a daily job at 04:00 UTC, recreates the demo account's data. Put QA data that must survive under an `@example.com` user.
+
+## Servers and data
+
+Each server has its own port and its own database under `pocketbase/`, so they can run side by side. `PB_PORT` and `VITE_PORT` come from the checkout's generated `.env` (see [setup](../setup/SKILL.md)) and default to `42070` and `5173`; `scripts/servers.ts` derives the rest.
+
+| Server              | Command           | Port          | Database          |
+| ------------------- | ----------------- | ------------- | ----------------- |
+| Vite                | `bun run dev`     | `VITE_PORT`   | proxies to dev    |
+| Dev PocketBase      | `bun run dev`     | `PB_PORT`     | `pb_data`         |
+| Fake Plaid          | `bun run test`    | `PB_PORT + 1` | in memory         |
+| Test executable     | `bun run test`    | `PB_PORT + 2` | `pb_data_test`    |
+| Packaged executable | `bun run preview` | `PB_PORT + 3` | `pb_data_preview` |
+
+`bun run pb` starts the dev PocketBase without Vite, and `bun run pb:reset` deletes the dev database.
+
+## Packaged preview
+
+Use `bun run preview` only to check something the dev server cannot show: embedded files, the production bundle, startup of the executable. Stop it, and run `dev-link off` on its port if you published it, as soon as the check is done. Start it while no test run is building, because both write `build/` and `./canutin`.

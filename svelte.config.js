@@ -6,7 +6,8 @@ const config = {
 	preprocess: vitePreprocess(),
 
 	kit: {
-		adapter: adapter({ fallback: 'index.html' })
+		adapter: adapter({ fallback: 'index.html' }),
+		outDir: process.env.DEV_OUT_DIR ?? '.svelte-kit'
 	}
 };
 

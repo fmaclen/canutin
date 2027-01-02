@@ -1,5 +1,7 @@
 import type { Page } from '@playwright/test';
 
+import { serverPorts } from '../scripts/servers';
+
 // Scenario shapes mirror Plaid's wire format so the fake server can hand them back untouched.
 
 export type FakePlaidAccount = {
@@ -76,10 +78,9 @@ export type FakePlaidItem = {
 	errors?: Record<string, string>;
 };
 
-// One port above PocketBase, so every checkout's fake Plaid server follows the port pair its
-// worktree already owns. Read at call time because the ports arrive from `.env`.
+// Read at call time because the ports arrive from `.env`.
 export function plaidFakePort() {
-	return Number(process.env.PB_PORT ?? 42070) + 1;
+	return serverPorts(Number(process.env.PB_PORT || 42070)).fakePlaid;
 }
 
 // Declares what a bank returns, replacing anything previously declared under the same
